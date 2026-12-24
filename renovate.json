@@ -1,0 +1,51 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "Europe/Berlin",
+  "labels": [
+    "dependencies"
+  ],
+  "packageRules": [
+    {
+      "description": "Der Kern: jeder neue Release-Tag bekommt sofort einen PR, einzeln, damit Manifest, Views und Tests gegen ihn geprüft werden.",
+      "matchPackageNames": [
+        "@stefan39/cockpit"
+      ],
+      "schedule": [
+        "at any time"
+      ],
+      "groupName": null,
+      "automerge": false
+    },
+    {
+      "description": "Alles andere einmal im Monat gebündelt, wie im Kern.",
+      "matchPackageNames": [
+        "!@stefan39/cockpit"
+      ],
+      "schedule": [
+        "* 0-6 1 * *"
+      ],
+      "groupName": "Abhängigkeiten (minor und patch)",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "TypeScript vorerst unter 7, wie im Kern (COPI-74): typescript-eslint unterstützt TS 7 noch nicht. Regel entfernen, sobald der Kern sie entfernt.",
+      "matchPackageNames": [
+        "typescript"
+      ],
+      "allowedVersions": "<7"
+    },
+    {
+      "description": "PostgreSQL in der CI bleibt auf 16, wie im Kern (COPI-227): Die Produktion läuft auf 16, Tests sollen dieselbe Hauptversion nutzen. Eine neue Hauptversion ist ein eigenes Projekt, kein Renovate-Update.",
+      "matchPackageNames": [
+        "postgres"
+      ],
+      "allowedVersions": "<17"
+    }
+  ]
+}
