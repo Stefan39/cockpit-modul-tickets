@@ -1,9 +1,11 @@
 // @ts-check
 /**
- * n8n-Code-Knoten „Störung“: nach allen Aufträgen; ein Item, wenn der Lauf gestört war, sonst keines. Der Text nennt nur Stelle
- * und Statuscode, nie eine Antwort oder Zugangsdaten.
+ * n8n-Code-Knoten „Störung“: nach allen Aufträgen, oder sofort, wenn die Einstellungen nicht da sind; ein Item, wenn der
+ * Lauf gestört war, sonst keines. Der Text nennt nur Stelle, Statuscode und Feldnamen, nie eine Antwort oder Zugangsdaten.
  */
-import { istAblehnung, seitenLesen } from '../tickets.js';
+import { istAblehnung, seitenLesen, ZEILE_ABGLEICH } from '../tickets.js';
+
+/** @typedef {import('../tickets.js').Abbruch} Abbruch */
 
 /** @param {string} name */
 function antworten(name) {
@@ -33,7 +35,17 @@ function datenbankFehler() {
   return fehlt || $('Datenbankfehler').isExecuted ? 'Datenbank bei einem Auftrag' : null;
 }
 
+/** @param {string} titel @param {string} grund @param {string} zeile Zeile in `tickets.sperre` */
+function meldung(titel, grund, zeile) {
+  return [{ json: { rumpf: { schluessel: 'tickets.abgleich-gestoert', daten: { titel } }, grund, zeile } }];
+}
+
 export function knoten() {
+  const vorbereitet = $('Suche vorbereiten').first().json;
+  if (typeof vorbereitet.grund === 'string') {
+    const { titel, grund, zeile } = /** @type {Abbruch} */ (/** @type {unknown} */ (vorbereitet));
+    return meldung(titel, grund, zeile);
+  }
   const lesen = $('Abgleich').first().json.fehler;
   const fehler =
     (typeof lesen === 'string' ? `Lesen aus Jira (${lesen})` : null) ??
@@ -44,5 +56,5 @@ export function knoten() {
     fehlerIn('Anlegen in Jira', 'Jira anlegen', (a) => istAblehnung(a.statusCode) || (a.statusCode === 201 && Boolean(/** @type {{ key?: string }} */ (a.body ?? {}).key))) ??
     fehlerIn('Rückmeldung an das Cockpit', 'Gefundenes melden', (a) => a.statusCode === 200 || a.statusCode === 409) ??
     fehlerIn('Rückmeldung an das Cockpit', 'Angelegtes melden', (a) => a.statusCode === 200 || a.statusCode === 409);
-  return fehler === null ? [] : [{ json: { rumpf: { schluessel: 'tickets.abgleich-gestoert', daten: { titel: `Störung: ${fehler}`.slice(0, 120) } }, grund: fehler } }];
+  return fehler === null ? [] : meldung(`Störung: ${fehler}`.slice(0, 120), fehler, ZEILE_ABGLEICH);
 }

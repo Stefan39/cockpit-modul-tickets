@@ -7,6 +7,7 @@ import {
   auftragLabel,
   auftragNachJira,
   auftragSchritt,
+  einstellungenAusCockpit,
   istAblehnung,
   jqlBauen,
   labelJql,
@@ -72,6 +73,17 @@ describe('jqlBauen', () => {
   it('projekteAus: getrennt durch Komma, das Zielprojekt immer dabei', () => {
     expect(projekteAus(' SHOP , INT,, ', 'DEMO')).toEqual(['SHOP', 'INT', 'DEMO']);
     expect(projekteAus('DEMO', 'DEMO')).toEqual(['DEMO']);
+  });
+
+  it('projekteAus: Kleinschreibung und Doppelte werden ein Schlüssel, leere Einträge fallen weg', () => {
+    expect(projekteAus('shop , Shop,SHOP,, ,int', ' demo ')).toEqual(['SHOP', 'INT', 'DEMO']);
+    expect(projekteAus(' , ,', 'demo')).toEqual(['DEMO']);
+  });
+
+  it('Anführungszeichen in den Werten bleiben Teil des Projektnamens', () => {
+    expect(jqlBauen({ projekte: projekteAus('a") OR project = "x,b\\', 'demo') })).toBe(
+      'project in ("A\\") OR PROJECT = \\"X", "B\\\\", "DEMO") AND statusCategory != Done ORDER BY created ASC',
+    );
   });
 
   it('labelJql sucht genau das Label', () => {
@@ -268,5 +280,52 @@ describe('Aufträge', () => {
   it('istAblehnung: nur endgültige Antworten von Jira', () => {
     expect([400, 403, 404, 422].every(istAblehnung)).toBe(true);
     expect([201, 401, 429, 500, undefined].some(istAblehnung)).toBe(false);
+  });
+});
+
+describe('einstellungenAusCockpit', () => {
+  const LOKAL = { cloudId: E.cloudId, jiraSeite: E.jiraSeite, cockpitUrl: E.cockpitUrl, instanz: E.instanz };
+  const WERTE = { ticketsystem: 'atlassian.net', 'lese-projekte': ' shop , int ', 'ziel-projekt': ' demo ', vorgangstyp: ' Task ' };
+  const antwort = (statusCode: number, body: unknown) => einstellungenAusCockpit({ statusCode, body }, LOKAL);
+
+  it('vereint die Einstellungen der Vorlage mit denen aus dem Cockpit', () => {
+    expect(antwort(200, { werte: WERTE, fehlend: [] })).toEqual({
+      einstellungen: { ...LOKAL, leseProjekte: ' shop , int ', zielProjekt: 'DEMO', vorgangstyp: 'Task' },
+    });
+  });
+
+  it('fehlende Pflichtfelder: mit ihren Namen aus dem Cockpit, im Titel höchstens 120 Zeichen', () => {
+    const ergebnis = antwort(200, { werte: {}, fehlend: ['ticketsystem', 'lese-projekte', 'ziel-projekt', 'vorgangstyp'] });
+    const namen = 'Domain des Ticketsystems, Projekte zum Anzeigen, Projekt für neue Tickets, Art neuer Tickets';
+    expect(ergebnis).toEqual({
+      grund: 'Einstellungen fehlen: „Domain des Ticketsystems“, „Projekte zum Anzeigen“, „Projekt für neue Tickets“, „Art neuer Tickets“. Bitte im Cockpit unter Verwaltung → Module → Tickets → „Einrichten“ eintragen.',
+      titel: `Unter „Einrichten“ fehlt: ${namen}`,
+      zeile: 'tickets-sync-einstellungen',
+    });
+    expect([...`Unter „Einrichten“ fehlt: ${namen}`].length).toBeLessThanOrEqual(120);
+  });
+
+  it('leere oder nicht gelieferte Werte gelten als fehlend (Vorlage neuer als das Modul)', () => {
+    expect(antwort(200, { werte: {}, fehlend: [] })).toMatchObject({ titel: 'Unter „Einrichten“ fehlt: Projekte zum Anzeigen, Projekt für neue Tickets, Art neuer Tickets' });
+    expect(antwort(200, { werte: { ...WERTE, vorgangstyp: '  ' }, fehlend: [] })).toMatchObject({ titel: 'Unter „Einrichten“ fehlt: Art neuer Tickets' });
+  });
+
+  it.each<[number | undefined, unknown, string, string]>([
+    [undefined, undefined, 'nicht abrufbar (keine Antwort)', 'tickets-sync'],
+    [500, 'geheim', 'nicht abrufbar (HTTP 500)', 'tickets-sync'],
+    [429, { fehler: 'zu_viele_anfragen' }, 'nicht abrufbar (HTTP 429)', 'tickets-sync'],
+    [200, '<html>geheim</html>', 'nicht abrufbar (unbrauchbare Antwort)', 'tickets-sync'],
+    [401, { fehler: 'nicht_angemeldet' }, '(HTTP 401)', 'tickets-sync-einstellungen'],
+    [403, { fehler: 'nur_gebunden' }, 'nicht an das Modul gebunden', 'tickets-sync-einstellungen'],
+    [403, { fehler: 'falsches_modul' }, 'anderen Modul', 'tickets-sync-einstellungen'],
+    [403, { fehler: 'geheim' }, 'Recht', 'tickets-sync-einstellungen'],
+    [404, { fehler: 'nicht_gefunden' }, 'älter als 2.10', 'tickets-sync-einstellungen'],
+  ])('HTTP %s %j: %s', (statusCode, body, text, zeile) => {
+    const ergebnis = einstellungenAusCockpit({ statusCode, body }, LOKAL) as { grund: string; titel: string; zeile: string };
+    expect(ergebnis.grund).toContain(text);
+    expect(ergebnis.zeile).toBe(zeile);
+    expect(ergebnis.titel.startsWith('Störung: ')).toBe(true);
+    expect([...ergebnis.titel].length).toBeLessThanOrEqual(120);
+    expect(JSON.stringify(ergebnis)).not.toContain('geheim');
   });
 });

@@ -7,7 +7,9 @@
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { agentTokenErzeugen } from '@stefan39/cockpit/intern/agent-token';
 import { apiTokenAnlegen } from '@stefan39/cockpit/intern/token-speicher';
+import { einstellungenSpeichern, einstellungenStand } from '@stefan39/cockpit/module/einstellungen-speicher';
 import { buildApp } from '@stefan39/cockpit/server/app';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
 import { ticket, ticketsLeeren } from './hilfen.js';
@@ -75,12 +77,15 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
   let agent: pg.Pool;
   let app: ReturnType<typeof buildApp>;
   let token: string;
+  let gebunden: string;
   let jira: Jira;
   let lauf = 0;
   let cockpit: (anfrage: Anfrage) => Antwort | 'netz' | undefined;
   /** Lässt eine Anweisung an die Datenbank scheitern. */
   let sqlStoerung: (query: string, parameter: string[]) => boolean;
   let einstellungen: Record<string, string>;
+  /** Jede Anfrage an das Cockpit mit dem Status der echten Antwort. */
+  let gerufen: [string, number][];
   let wirftGanz: string | undefined;
   /** Anlege-Aufrufe, vor denen kein frischer Merker in der Datenbank stand. */
   let ohneMerker: number;
@@ -106,7 +111,28 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
       headers: { authorization: `Bearer ${token}`, ...(anfrage.rumpf === undefined ? {} : { 'content-type': 'application/json' }) },
       ...(anfrage.rumpf === undefined ? {} : { payload: anfrage.rumpf }),
     });
+    gerufen.push([anfrage.knoten, antwort.statusCode]);
     return { statusCode: antwort.statusCode, headers: {}, body: antwort.json<unknown>() };
+  }
+
+  /** Speichert unter Verwaltung → Module → Einrichten, wie das Cockpit; `null` setzt ein Feld zurück. */
+  async function einrichten(werte: Readonly<Record<string, string | null>>): Promise<void> {
+    const aenderungen = Object.entries(werte).map(([einstellung, wert]) => ({ einstellung, wert }));
+    const stand = await einstellungenStand(pool, 'tickets');
+    expect(await einstellungenSpeichern(pool, { modul: 'tickets', konto: 'konto-ablauf', stand, aenderungen })).toBe(true);
+  }
+
+  /** Nur in der Testdatenbank: Zeilen, die sich sonst nicht entfernen lassen. */
+  async function entfernen(tabelle: string): Promise<void> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(`DELETE FROM ${tabelle}`);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
   }
 
   /** Die Vorlage mit ausgefüllten Einstellungen. */
@@ -176,23 +202,38 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
     expect(await instanz.installieren(paketLesen())).toEqual({ ok: true });
     agent = await instanz.agentZugang();
     await pool.query(`INSERT INTO cockpit."user" (id, name, email, "emailVerified", rolle) VALUES ('konto-ablauf', 'Erika Beispiel', 'ablauf@demo.invalid', true, 'betriebs_admin') ON CONFLICT (id) DO NOTHING`);
-    app = buildApp({ nodeEnv: 'test' }, { pool });
-    await app.ready();
-    token = (await apiTokenAnlegen(pool, { name: `tickets-sync-${String(process.pid)}-${String(Date.now())}`, scopes: ['vorgang_lesen', 'modul_schreiben'] })).token;
+    await appStarten();
+    // Das Token genau so, wie es der Knopf unter „Einrichten“ erzeugt: an Modul und Agent gebunden.
+    const erzeugt = await agentTokenErzeugen(
+      { pool, versand: undefined, jetzt: new Date(), log: app.log, betreiberInstanz: false },
+      {
+        bindung: { modul: 'tickets', agent: 'tickets-sync' },
+        zugang: { angemeldet: true, rolle: 'betriebs_admin', zweiterFaktorAktiv: true, benutzerId: 'konto-ablauf' },
+        konto: 'konto-ablauf',
+        bisher: '0',
+      },
+    );
+    if (!erzeugt.ok) throw new Error(erzeugt.grund);
+    token = erzeugt.token;
+    gebunden = token;
   });
 
+  async function appStarten(): Promise<void> {
+    app = buildApp({ nodeEnv: 'test' }, { pool });
+    await app.ready();
+  }
+
   beforeEach(async () => {
+    // Je Test frisch: die Ratenbegrenzung der Agenten-API zählt je Token im Arbeitsspeicher.
+    await app.close();
+    await appStarten();
     await ticketsLeeren(pool);
-    // Aufträge früherer Tests: nur in der Testdatenbank und nur so zu entfernen (die Tabelle lehnt Löschen ab).
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('SET LOCAL session_replication_role = replica');
-      await client.query('DELETE FROM cockpit.auftrag');
-      await client.query('COMMIT');
-    } finally {
-      client.release();
-    }
+    // Aufträge und Einstellungen früherer Tests.
+    await entfernen('cockpit.auftrag');
+    await entfernen('cockpit.modul_einstellung');
+    await einrichten({ 'lese-projekte': 'DEMO', 'ziel-projekt': 'DEMO', vorgangstyp: 'Task' });
+    token = gebunden;
+    gerufen = [];
     marke = (await pool.query<{ id: string }>('SELECT coalesce(max(id), 0)::text AS id FROM cockpit.ereignis')).rows[0]?.id ?? '0';
     jira = new Jira();
     cockpit = () => undefined;
@@ -200,9 +241,6 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
     einstellungen = {
       cloudId: 'cloud-test',
       jiraSeite: SEITE,
-      leseProjekte: 'DEMO',
-      zielProjekt: 'DEMO',
-      vorgangstyp: 'Task',
       cockpitUrl: 'https://cockpit.example',
       instanz: 'beispiel',
     };
@@ -290,11 +328,168 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
   });
 
   describe('Einstellungen', () => {
-    it.each(['cloudId', 'jiraSeite', 'leseProjekte', 'zielProjekt', 'vorgangstyp', 'cockpitUrl', 'instanz'])('Platzhalter in %s: der Lauf bricht vor jeder Sperre und Anfrage ab', async (feld) => {
+    it.each(['cloudId', 'jiraSeite', 'cockpitUrl', 'instanz'])('Platzhalter in %s: der Lauf bricht vor jeder Sperre und Anfrage ab', async (feld) => {
       einstellungen[feld] = `<${feld}>`;
       await expect(laufen()).rejects.toThrow('Einstellungen ausfüllen');
       expect(jira.anfragen).toEqual([]);
       expect((await pool.query('SELECT 1 FROM tickets.sperre')).rowCount).toBe(0);
+    });
+  });
+
+  describe('Einstellungen aus dem Cockpit', () => {
+    const EINRICHTEN = 'Verwaltung → Module → Tickets → „Einrichten“';
+    const LEER = { 'lese-projekte': null, 'ziel-projekt': null, vorgangstyp: null };
+    const VOLL = { 'lese-projekte': 'DEMO', 'ziel-projekt': 'DEMO', vorgangstyp: 'Task' };
+
+    /** Der Lauf endet gescheitert; sein Fehlertext. */
+    async function gescheitert(): Promise<string> {
+      return laufen().then(
+        () => 'nicht gescheitert',
+        (fehler: unknown) => String(fehler),
+      );
+    }
+
+    /** Nichts an Jira, und die Sperre des Abgleichs ist frei. */
+    async function nichtsGetan(): Promise<void> {
+      expect(jira.anfragen).toEqual([]);
+      expect((await pool.query("SELECT 1 FROM tickets.sperre WHERE name = 'tickets-sync' AND bis > now()")).rowCount).toBe(0);
+    }
+
+    it('gelten für Suche und Anlegen, mit Leerzeichen, Doppelten und Kleinschreibung in der Projektliste', async () => {
+      await einrichten({ 'lese-projekte': ' shop , INT,, Shop ,int', 'ziel-projekt': ' demo ', vorgangstyp: 'Aufgabe' });
+      await auftrag();
+      const gesucht: string[] = [];
+      jira.stoerung = (a) => {
+        if (a.knoten === 'Jira lesen') gesucht.push(a.url.searchParams.get('jql') ?? '');
+        return undefined;
+      };
+      await laufen();
+      expect(gerufen[0]).toEqual(['Modul-Einstellungen', 200]);
+      expect(gesucht[0]).toBe('project in ("SHOP", "INT", "DEMO") AND statusCategory != Done ORDER BY created ASC');
+      expect(jira.angelegt[0]).toMatchObject({ fields: { project: { key: 'DEMO' }, issuetype: { name: 'Aufgabe' } } });
+      expect((await pool.query("SELECT typ FROM tickets.ticket WHERE schluessel = 'DEMO-101'")).rows).toEqual([{ typ: 'Aufgabe' }]);
+    });
+
+    it('fehlen Pflichtwerte: nichts an Jira, die Namen der Felder, eine Meldung; nach dem Eintragen läuft es, eine neue Störung wird wieder gemeldet', async () => {
+      await einrichten(LEER);
+      await auftrag();
+      const text = await gescheitert();
+      expect(text).toContain('„Projekte zum Anzeigen“, „Projekt für neue Tickets“, „Art neuer Tickets“');
+      expect(text).toContain(EINRICHTEN);
+      expect(await gescheitert()).toBe(text);
+      await nichtsGetan();
+      const fehlt = { schluessel: 'tickets.abgleich-gestoert', daten: { titel: 'Unter „Einrichten“ fehlt: Projekte zum Anzeigen, Projekt für neue Tickets, Art neuer Tickets' } };
+      expect(await ereignisse()).toEqual([fehlt]);
+
+      await einrichten(VOLL);
+      expect(await laufen()).toContain('Tickets schreiben');
+      expect(jira.angelegt).toHaveLength(1);
+
+      // Am selben Tag: sowohl eine Störung an Jira als auch wieder fehlende Werte kommen an.
+      jira.stoerung = () => ({ statusCode: 401, headers: {}, body: {} });
+      await expect(laufen()).rejects.toThrow('HTTP 401');
+      await einrichten({ 'ziel-projekt': null });
+      await expect(laufen()).rejects.toThrow('„Projekt für neue Tickets“');
+      expect((await ereignisse()).map((e) => e.daten.titel)).toEqual([
+        fehlt.daten.titel,
+        'Störung: Lesen aus Jira (HTTP 401)',
+        'Unter „Einrichten“ fehlt: Projekt für neue Tickets',
+      ]);
+    });
+
+    it('während ein Lauf die Sperre hält, lässt ein gescheiterter zweiter sie unberührt', async () => {
+      jira.offen('A-1');
+      await expect(laufen('Jira lesen')).rejects.toBeInstanceOf(Absturz);
+      const sperre = async (): Promise<unknown> => (await pool.query("SELECT inhaber, bis FROM tickets.sperre WHERE name = 'tickets-sync'")).rows;
+      const vorher = await sperre();
+      jira.anfragen = [];
+      await einrichten(LEER);
+      await expect(laufen()).rejects.toThrow('Einstellungen fehlen');
+      expect(await sperre()).toEqual(vorher);
+      await einrichten(VOLL);
+      expect(await laufen()).not.toContain('Jira lesen');
+      expect(jira.anfragen).toEqual([]);
+    });
+
+    it('ein Token vom Server (ohne Bindung): 403 nur_gebunden, mit dem Weg zum neuen Token, einmal gemeldet', async () => {
+      token = (await apiTokenAnlegen(pool, { name: `alt-${String(Date.now())}`, scopes: ['vorgang_lesen', 'modul_schreiben'] })).token;
+      const text = await gescheitert();
+      expect(text).toContain('nicht an das Modul gebunden (HTTP 403 nur_gebunden)');
+      expect(text).toContain(EINRICHTEN);
+      await gescheitert();
+      expect(gerufen.filter(([knoten]) => knoten === 'Modul-Einstellungen')).toEqual([
+        ['Modul-Einstellungen', 403],
+        ['Modul-Einstellungen', 403],
+      ]);
+      await nichtsGetan();
+      expect(await ereignisse()).toHaveLength(1);
+    });
+
+    it('ein Token eines anderen Moduls: 403 falsches_modul; die Meldung nimmt das Cockpit nicht an', async () => {
+      token = (await apiTokenAnlegen(pool, { name: `fremd-${String(Date.now())}`, scopes: ['vorgang_lesen', 'modul_schreiben'], bindung: { modul: 'wissen', agent: 'wissen-sync' } })).token;
+      await expect(laufen()).rejects.toThrow('gehört zu einem anderen Modul');
+      await nichtsGetan();
+      expect(await ereignisse()).toEqual([]);
+    });
+
+    it('ein unbekanntes Token: 401, nie das Token im Text; mit gültigem wird gemeldet, was dann gilt', async () => {
+      token = `cpk_${'x'.repeat(43)}`;
+      const text = await gescheitert();
+      expect(text).toContain('ungültig oder widerrufen (HTTP 401)');
+      expect(text).not.toContain('cpk_');
+      await nichtsGetan();
+      expect(await ereignisse()).toEqual([]);
+    });
+
+    it('Modul nicht aktiv: 404', async () => {
+      await pool.query("UPDATE cockpit.modul SET aktiv = false, aktiv_seit = NULL WHERE kennung = 'tickets'");
+      try {
+        await expect(laufen()).rejects.toThrow('HTTP 404');
+        await nichtsGetan();
+      } finally {
+        await pool.query("UPDATE cockpit.modul SET aktiv = true, aktiv_seit = now() WHERE kennung = 'tickets'");
+      }
+    });
+
+    it.each<[string, Antwort | 'netz', string]>([
+      ['keine Antwort', 'netz', 'keine Antwort'],
+      ['500', { statusCode: 500, headers: {}, body: { geheim: 'roh' } }, 'HTTP 500'],
+      ['404 (Kern ohne die Route)', { statusCode: 404, headers: {}, body: { fehler: 'nicht_gefunden' } }, 'HTTP 404'],
+    ])('Einstellungen nicht abrufbar (%s): nichts an Jira, eine Meldung, Lauf gescheitert', async (_, antwort, grund) => {
+      cockpit = (a) => (a.knoten === 'Modul-Einstellungen' ? antwort : undefined);
+      const text = await gescheitert();
+      expect(text).toContain(grund);
+      expect(text).not.toContain('roh');
+      await gescheitert();
+      await nichtsGetan();
+      expect(await ereignisse()).toHaveLength(1);
+    });
+
+    it('Cockpit ganz unerreichbar: der Lauf scheitert mit Grund, die Meldung holt ein späterer nach', async () => {
+      cockpit = () => 'netz';
+      await expect(laufen()).rejects.toThrow('nicht abrufbar (keine Antwort)');
+      await nichtsGetan();
+      cockpit = (a) => (a.knoten === 'Modul-Einstellungen' ? { statusCode: 503, headers: {}, body: {} } : undefined);
+      await expect(laufen()).rejects.toThrow('HTTP 503');
+      expect((await ereignisse()).map((e) => e.daten.titel)).toEqual(['Störung: Einstellungen vom Cockpit nicht abrufbar (HTTP 503)']);
+    });
+
+    it('das gebundene Token reicht für jeden Aufruf der Vorlage an das Cockpit', async () => {
+      // Angelegt und gemeldet, gefunden und gemeldet, abgelehnt und gemeldet, dazu eine Störung.
+      await auftrag('idee-1', 'Neu');
+      await auftrag('idee-2', 'Abgelehnt');
+      const vorhanden = await auftrag('idee-3', 'Schon da');
+      jira.tickets.push({ key: 'DEMO-7', labels: [`cockpit-beispiel-auftrag-${vorhanden}`], summary: 'Schon da' });
+      jira.stoerung = (a) => (a.methode === 'POST' && a.rumpf?.includes('Abgelehnt') === true ? { statusCode: 400, headers: {}, body: {} } : undefined);
+      await laufen();
+      jira.stoerung = () => ({ statusCode: 429, headers: {}, body: {} });
+      await expect(laufen()).rejects.toThrow('HTTP 429');
+
+      const knoten = workflow.nodes.filter((k) => k.credentials?.httpHeaderAuth !== undefined).map((k) => k.name);
+      expect([...new Set(gerufen.map(([name]) => name))].sort()).toEqual(knoten.sort());
+      expect(gerufen.filter(([, status]) => status !== 200 && status !== 201)).toEqual([]);
+      const gebundene = await pool.query("SELECT 1 FROM cockpit.api_token WHERE modul_kennung = 'tickets' AND zuletzt_benutzt_am IS NOT NULL");
+      expect(gebundene.rowCount).toBe(1);
     });
   });
 

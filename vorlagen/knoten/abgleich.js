@@ -9,7 +9,7 @@ import { abgleichPlanen, ausJira, seitenLesen } from '../tickets.js';
 /** @typedef {import('../tickets.js').Einstellungen} Einstellungen */
 
 export function knoten() {
-  const einstellungen = /** @type {Einstellungen} */ (/** @type {unknown} */ ($('Einstellungen').first().json));
+  const einstellungen = /** @type {Einstellungen} */ ($('Suche vorbereiten').first().json.einstellungen);
   const gelesen = seitenLesen($('Jira lesen').all().map((i) => i.json));
   const tickets = gelesen.issues.map((issue) => ausJira(issue, einstellungen));
   const lesbar = tickets.filter((t) => t !== null);

@@ -4,7 +4,9 @@
  * `npm run vorlage` in die Code-Knoten eingebettet; Texte aus Jira und dem Cockpit sind Daten und bleiben Text.
  */
 
-/** @typedef {{ cloudId: string, jiraSeite: string, leseProjekte: string, zielProjekt: string, vorgangstyp: string, cockpitUrl: string, instanz: string }} Einstellungen */
+/** Was im Knoten „Einstellungen“ der Vorlage steht. @typedef {{ cloudId: string, jiraSeite: string, cockpitUrl: string, instanz: string }} VorlagenEinstellungen */
+/** Dazu die Einstellungen des Moduls aus dem Cockpit. @typedef {VorlagenEinstellungen & { leseProjekte: string, zielProjekt: string, vorgangstyp: string }} Einstellungen */
+/** Warum ein Lauf vor der ersten Anfrage an Jira endet; `zeile` ist die Zeile in `tickets.sperre`, die „heute gemeldet“ festhält. @typedef {{ grund: string, titel: string, zeile: string }} Abbruch */
 /** @typedef {{ id: string, quelle: 'jira', schluessel: string, titel: string, projekt: string | null, typ: string | null, status: string, status_kategorie: 'offen' | 'in_arbeit' | 'erledigt', prioritaet: string | null, zustaendig_name: string | null, zustaendig_email: string | null, faellig_am: string | null, url: string, erstellt_am: string | null, aktualisiert_am: string | null }} Ticket */
 /** @typedef {{ id: string, quelle: string, status_kategorie: string, geloescht_am: string | null, erstellt_am: string }} BestandZeile */
 /** @typedef {{ id: string, von_modul: string, vorgang_id: string, faehigkeit: string, inhalt: { titel: string, beschreibung: string | null }, angenommen: boolean }} Auftrag */
@@ -18,6 +20,20 @@ export const HOECHSTENS_AUFTRAEGE = 20;
 
 /** Antworten, bei denen Jira sicher nichts angelegt hat und eine Wiederholung allein nicht hilft. */
 export const ABLEHNUNGEN = [400, 403, 404, 422];
+
+/** Die Einstellungen des Moduls, wie sie im Manifest und damit unter „Einrichten“ heißen. */
+export const FELD_NAMEN = {
+  ticketsystem: 'Domain des Ticketsystems',
+  'lese-projekte': 'Projekte zum Anzeigen',
+  'ziel-projekt': 'Projekt für neue Tickets',
+  vorgangstyp: 'Art neuer Tickets',
+};
+/** Ohne diese kann der Agent nicht arbeiten. */
+const GEBRAUCHT = /** @type {const} */ (['lese-projekte', 'ziel-projekt', 'vorgangstyp']);
+const EINRICHTEN = 'Verwaltung → Module → Tickets → „Einrichten“';
+/** Die Zeilen in `tickets.sperre`: die des Abgleichs, und eine eigene für das, was jemand im Cockpit beheben muss. */
+export const ZEILE_ABGLEICH = 'tickets-sync';
+export const ZEILE_EINSTELLUNGEN = 'tickets-sync-einstellungen';
 
 /** @param {unknown} wert @returns {Record<string, unknown>} */
 function objekt(wert) {
@@ -51,13 +67,65 @@ function jqlText(text) {
   return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
+/** @param {string} kurz für den Titel der Meldung @param {string} abhilfe @param {string} [zeile] @returns {Abbruch} */
+function abbruch(kurz, abhilfe, zeile = ZEILE_EINSTELLUNGEN) {
+  return { grund: `${kurz}. ${abhilfe}`, titel: `Störung: ${kurz}`.slice(0, 120), zeile };
+}
+
+/** Warum das Cockpit die Einstellungen nicht geliefert hat. Die Antwort selbst kommt in keinen Text. @param {Record<string, unknown>} antwort @returns {Abbruch} */
+function abrufFehler(antwort) {
+  const status = typeof antwort.statusCode === 'number' ? antwort.statusCode : undefined;
+  const code = objekt(antwort.body).fehler;
+  const neuesToken = `Unter ${EINRICHTEN} ein Token erzeugen und in n8n im Zugang „Cockpit tickets-sync“ eintragen.`;
+  if (status === 401) return abbruch('Cockpit-Token ungültig oder widerrufen (HTTP 401)', neuesToken);
+  if (status === 403 && code === 'nur_gebunden') return abbruch('Cockpit-Token nicht an das Modul gebunden (HTTP 403 nur_gebunden)', neuesToken);
+  if (status === 403 && code === 'falsches_modul') return abbruch('Cockpit-Token gehört zu einem anderen Modul (HTTP 403)', neuesToken);
+  if (status === 403) return abbruch('Cockpit-Token ohne das nötige Recht (HTTP 403)', neuesToken);
+  if (status === 404) return abbruch('Modul „Tickets“ nicht aktiv oder Cockpit älter als 2.10 (HTTP 404)', 'Unter Verwaltung → Module und bei der Betreuung prüfen.');
+  const was = status === undefined ? 'keine Antwort' : status === 200 ? 'unbrauchbare Antwort' : `HTTP ${status}`;
+  return abbruch(`Einstellungen vom Cockpit nicht abrufbar (${was})`, 'Adresse im Knoten „Einstellungen“ und das Cockpit prüfen.', ZEILE_ABGLEICH);
+}
+
+/** @param {string[]} kennungen @returns {Abbruch} */
+function fehlendeFelder(kennungen) {
+  const namen = kennungen.map((k) => /** @type {Record<string, string>} */ (FELD_NAMEN)[k] ?? kuerzen(einzeilig(k), 40));
+  return {
+    grund: `Einstellungen fehlen: ${namen.map((n) => `„${n}“`).join(', ')}. Bitte im Cockpit unter ${EINRICHTEN} eintragen.`,
+    titel: `Unter „Einrichten“ fehlt: ${namen.join(', ')}`.slice(0, 120),
+    zeile: ZEILE_EINSTELLUNGEN,
+  };
+}
+
+/**
+ * Die Antwort von `GET /intern/modul/einstellungen` zusammen mit den Einstellungen der Vorlage, oder warum der Lauf enden
+ * muss. Fehlt ein gebrauchter Wert, auch ohne dass das Cockpit ihn nennt (Vorlage neuer als das Modul), zählt er als fehlend.
+ * @param {Record<string, unknown>} antwort `{ statusCode, body }` @param {VorlagenEinstellungen} vorlage
+ * @returns {{ einstellungen: Einstellungen } | Abbruch}
+ */
+export function einstellungenAusCockpit(antwort, vorlage) {
+  const body = objekt(antwort.body);
+  if (antwort.statusCode !== 200 || !Array.isArray(body.fehlend)) return abrufFehler(antwort);
+  const werte = objekt(body.werte);
+  const wert = (/** @type {string} */ kennung) => String(werte[kennung] ?? '').trim();
+  const fehlend = [...new Set([...body.fehlend.map(String), ...GEBRAUCHT.filter((kennung) => wert(kennung) === '')])];
+  if (fehlend.length > 0) return fehlendeFelder(fehlend);
+  return {
+    einstellungen: {
+      ...vorlage,
+      leseProjekte: String(werte['lese-projekte']),
+      zielProjekt: wert('ziel-projekt').toUpperCase(),
+      vorgangstyp: wert('vorgangstyp'),
+    },
+  };
+}
+
 /**
  * Die Leseprojekte aus den Einstellungen (durch Komma getrennt), das Zielprojekt immer dabei: sonst gälte jedes
- * angelegte Ticket nach der Schonfrist als erledigt.
+ * angelegte Ticket nach der Schonfrist als erledigt. Projektschlüssel sind in Jira groß geschrieben.
  * @param {string} leseProjekte @param {string} zielProjekt
  */
 export function projekteAus(leseProjekte, zielProjekt) {
-  return [...new Set([...leseProjekte.split(','), zielProjekt].map((p) => p.trim()).filter(Boolean))];
+  return [...new Set([...leseProjekte.split(','), zielProjekt].map((p) => p.trim().toUpperCase()).filter(Boolean))];
 }
 
 /** @param {{ projekte: string[], seit?: string }} eingabe */

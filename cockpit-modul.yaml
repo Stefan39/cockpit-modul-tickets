@@ -5,16 +5,16 @@
 # in `sql/rechte.sql`. Andere Module beauftragen es mit der Fähigkeit `ticket`. Installiert wird das Repo als Paket unter
 # Verwaltung → Module. Felder: Modul-Manifest und Modul-Vertrag im Kern.
 #
-# Links führen nur auf `atlassian.net`. Wer ein anderes Ticketsystem nutzt, ändert `domains` und `quelle` in einem eigenen
-# Fork und installiert von dort.
+# Domain des Ticketsystems, Projekte und Vorgangstyp stellt der Betrieb unter Verwaltung → Module → Einrichten ein
+# (`einstellungen`); der Agent holt sie bei jedem Lauf.
 manifest: 1
 kennung: tickets
 name: Tickets
-version: 0.2.0
+version: 0.3.0
 lizenz: Apache-2.0
 herausgeber: "Stefan Jacomeit"
 quelle: "git+https://github.com/Stefan39/cockpit-modul-tickets.git"
-kern: ">=2.8.0"
+kern: ">=2.10.0"
 art: fach
 gruppe:
   kennung: tickets
@@ -40,7 +40,24 @@ widgets:
       standard: 1x1
     quelle:
       view: v_modul_tickets_widget_status
-einstellungen: []
+einstellungen:
+  - kennung: ticketsystem
+    label: "Domain des Ticketsystems"
+    typ: text
+    pflicht: true
+    standard: atlassian.net
+  - kennung: lese-projekte
+    label: "Projekte zum Anzeigen"
+    typ: text
+    pflicht: true
+  - kennung: ziel-projekt
+    label: "Projekt für neue Tickets"
+    typ: text
+    pflicht: true
+  - kennung: vorgangstyp
+    label: "Art neuer Tickets"
+    typ: text
+    pflicht: true
 rechte: []
 agenten:
   - kennung: tickets-sync
@@ -73,7 +90,7 @@ ansicht:
     - { name: typ, label: "Typ" }
     - { name: prioritaet, label: "Priorität" }
     - { name: faellig, label: "Fällig" }
-    - { name: link, label: "Link", format: link, domains: [atlassian.net] }
+    - { name: link, label: "Link", format: link, domains_aus: ticketsystem }
     - { name: aktualisiert_am, label: "Zuletzt geändert", format: zeitpunkt }
   filter: [projekt, ticket_status, zustaendig]
   rollen: [betriebs_admin, betrieb_mitarbeiter]

@@ -61,7 +61,7 @@ describe('Vorlage tickets-sync', () => {
     for (const adresse of text.match(/https?:\/\/[^\s"'`)\\]+/g) ?? []) {
       expect(adresse).toMatch(/^https:\/\/api\.atlassian\.com\/ex\/jira\//);
     }
-    expect(Object.keys(EINSTELLUNGEN)).toHaveLength(7);
+    expect(Object.keys(EINSTELLUNGEN)).toEqual(['cloudId', 'jiraSeite', 'cockpitUrl', 'instanz']);
     for (const wert of Object.values(EINSTELLUNGEN)) expect(wert).toMatch(/^<[^<>]+>$/);
   });
 
@@ -79,6 +79,24 @@ describe('Vorlage tickets-sync', () => {
     const annehmen = workflow.nodes.find((k) => k.name === 'Annehmen')?.parameters ?? {};
     expect(annehmen.method).toBe('POST');
     expect(Object.keys(annehmen).filter((k) => /body|header|contentType/i.test(k))).toEqual([]);
+  });
+
+  it('holt gleich nach „Einstellungen“ die Einstellungen des Moduls; die Sperre kommt erst danach', () => {
+    const nach = (name: string): string[][] => (workflow.connections[name]?.main ?? []).map((ziele) => ziele.map((ziel) => ziel.node));
+    expect(nach('Einstellungen')).toEqual([['Modul-Einstellungen']]);
+    expect(workflow.nodes.find((k) => k.name === 'Modul-Einstellungen')?.parameters.url).toContain("'/intern/modul/einstellungen?modul=tickets'");
+    expect(zugang('Modul-Einstellungen')).toEqual({ httpHeaderAuth: { name: 'Cockpit tickets-sync' } });
+    expect(nach('Modul-Einstellungen')).toEqual([['Suche vorbereiten']]);
+    expect(nach('Suche vorbereiten')).toEqual([['Einstellungen da?']]);
+    expect(nach('Einstellungen da?')).toEqual([['Sperre nehmen'], ['Störung']]);
+  });
+
+  it('nur „Suche vorbereiten“ liest die Antwort des Cockpits; kein Knoten liest die Projekte aus „Einstellungen“', () => {
+    const code = workflow.nodes.filter((k) => k.type === 'n8n-nodes-base.code');
+    const eigen = (jsCode: unknown): string => String(jsCode).replace(codeEinbetten(readFileSync('vorlagen/tickets.js', 'utf8')), '');
+    expect(code.filter((k) => eigen(k.parameters.jsCode).includes("$('Modul-Einstellungen')")).map((k) => k.name)).toEqual(['Suche vorbereiten']);
+    for (const k of code.filter((knoten) => knoten.name !== 'Suche vorbereiten')) expect(eigen(k.parameters.jsCode)).not.toContain("$('Einstellungen')");
+    expect(text).not.toMatch(/\$\('Einstellungen'\)\.first\(\)\.json\.(leseProjekte|zielProjekt|vorgangstyp)/);
   });
 
   it('jede Verbindung zeigt auf einen vorhandenen Knoten, jeder außer dem Auslöser hat einen Vorgänger', () => {

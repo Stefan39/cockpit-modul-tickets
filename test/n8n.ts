@@ -102,7 +102,13 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
 
   async function anfrage(k: Knoten, eingabe: Item[], item: Item): Promise<Json[]> {
     const p = k.parameters;
-    const url = new URL(String(wert(p.url, eingabe, item)));
+    let url: URL;
+    try {
+      url = new URL(String(wert(p.url, eingabe, item)));
+    } catch (fehler) {
+      if (k.onError !== 'continueRegularOutput') throw fehler;
+      return [{ error: { message: String(fehler) } }];
+    }
     const query = (p.queryParameters as { parameters: { name: string; value: string }[] } | undefined)?.parameters ?? [];
     for (const { name, value } of query) url.searchParams.set(name, String(wert(value, eingabe, item)));
     const options = p.options as {

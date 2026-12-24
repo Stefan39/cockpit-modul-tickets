@@ -20,7 +20,7 @@ function ausSuche(antwort) {
 }
 
 export function knoten() {
-  const einstellungen = /** @type {Einstellungen} */ (/** @type {unknown} */ ($('Einstellungen').first().json));
+  const einstellungen = /** @type {Einstellungen} */ ($('Suche vorbereiten').first().json.einstellungen);
   return $input.all().map((merker, i) => {
     const auftrag = /** @type {Auftrag} */ (/** @type {unknown} */ ($('Aufträge').itemMatching(i).json));
     const gemerkt = typeof merker.json.schluessel === 'string' ? merker.json.schluessel : undefined;
