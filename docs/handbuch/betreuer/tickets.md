@@ -43,8 +43,8 @@ woanders, lässt sich das nicht mehr vor dem Installieren aus diesem Repo änder
    (`git+https://github.com/<besitzer>/<repo>.git`).
 3. Den Stand mit `v<version>` taggen (gleich der `version` im Manifest) und den Fork installieren.
 
-Ein Fork ist eine **fremde Quelle**: Installieren darf ihn nur ein Betriebs-Admin, mit dem Häkchen „Ich vertraue dieser
-Quelle“. Neue Versionen aus diesem Repo übernehmen Sie selbst in den Fork.
+Ein Fork ist eine **fremde Quelle**: Installieren darf ihn nur ein Betriebs-Admin (auf der Betreiber-Instanz auch der
+Betreuer), mit dem Häkchen „Ich vertraue dieser Quelle“. Neue Versionen aus diesem Repo übernehmen Sie selbst in den Fork.
 
 ## Einrichten
 
@@ -85,19 +85,48 @@ Passwort und Token legt der Einrichter beim Agenten ab, nie im Repo.
 Für eine Instanz, auf der das Modul von Hand eingerichtet wurde. Tickets und Buchführung bleiben, der Agent behält Rolle
 und Passwort, in n8n ändert sich nichts. `<pg>` steht für den Postgres-Dienst, `<db>` für die Datenbank des Cockpits.
 
-1. Cockpit auf 2.8.0 oder neuer bringen und den Installer einrichten.
-2. **Sicherung** der Datenbank anlegen. Den Workflow in n8n für die Dauer des Umstiegs deaktivieren.
-3. Das vorhandene Schema an den Installer übergeben:
+Bis einschließlich Schritt 4 arbeitet das alte Modul weiter, dort dürfen Sie auch aufhören. **Nach der Installation führt nur
+noch die Sicherung zurück:** `modul-einspielen` lehnt das alte Manifest dann ab.
+
+1. Cockpit auf 2.8.0 oder neuer bringen und den
+   [Installer einrichten](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#installer-einrichten-freiwillig).
+2. Den Workflow in n8n deaktivieren **und warten, bis keine Ausführung mehr läuft** (höchstens 10 Minuten; das Deaktivieren
+   beendet eine laufende nicht). Die Übergabe in Schritt 4 wartet auf jede offene Transaktion an den Tabellen.
+3. **Sicherung** der Datenbank anlegen, samt Rollen:
+   [Sicherung und Wiederherstellung](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/sicherung.md).
+4. Das vorhandene Schema an den Installer übergeben. Das SQL erzeugt der Container `cockpit-installer`, denn nur er kennt die
+   Rollennamen Ihrer Instanz:
 
    ```bash
-   docker compose exec -T cockpit node dist/cli/index.js installer-sql --schema tickets > installer.sql
+   docker compose run --rm --no-deps -T cockpit-installer node dist/cli/index.js installer-sql --schema tickets > installer.sql
+   docker compose cp installer.sql <pg>:/tmp/installer.sql
+   docker compose exec <pg> psql -U postgres -d <db>
    ```
 
-   Die Datei als Superuser in `psql` ausführen, wie in ihrem Kopf beschrieben. Geben Sie dabei die Passwörter ein, die in
-   der `.env` der Instanz stehen: die Datei setzt sie neu. Ohne diesen Schritt lehnt der Installer die Installation ab.
-4. Version 0.2.0 installieren wie oben unter „Installieren“.
-5. Liste und Widgets prüfen, den Workflow wieder aktivieren. `agent-zugang` ist nicht nötig (es ersetzte das Passwort).
-6. **Alte Views entfernen.** Die drei Views im Schema `cockpit` bleiben nach dem Umstieg stehen und stören nicht. Sie hängen
+   In `psql`, mit den Passwörtern aus der `.env` der Instanz (die Datei setzt sie neu); bei eigenen Rollennamen nennt sie der
+   Kopf der Datei:
+
+   ```
+   \set ON_ERROR_STOP on
+   \prompt 'Passwort für cockpit_installer: ' installer_passwort
+   \prompt 'Passwort für cockpit_leser: ' leser_passwort
+   \i /tmp/installer.sql
+   \q
+   ```
+
+   Danach die Datei an beiden Orten entfernen:
+
+   ```bash
+   docker compose exec <pg> rm /tmp/installer.sql
+   rm installer.sql
+   ```
+
+   In Coolify gelten die Befehle aus
+   [Ersteinrichtung, Schritte 2 und 3](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#2-das-sql-f%C3%BCr-die-rollen-erzeugen), mit
+   `--schema tickets` am Ende. Ohne diese Übergabe lehnt der Installer die Installation ab.
+5. Version 0.2.0 installieren wie oben unter „Installieren“.
+6. Liste und Widgets prüfen, den Workflow wieder aktivieren. `agent-zugang` ist nicht nötig (es ersetzte das Passwort).
+7. **Alte Views entfernen.** Die drei Views im Schema `cockpit` bleiben nach dem Umstieg stehen und stören nicht. Sie hängen
    aber an den Tabellen: eine spätere Version, die den Typ einer Spalte ändert, scheitert, solange es sie gibt. Wenn das
    Modul läuft, als Superuser:
 
@@ -106,9 +135,20 @@ und Passwort, in n8n ändert sich nichts. `<pg>` steht für den Postgres-Dienst,
      "DROP VIEW cockpit.v_modul_tickets_ticket, cockpit.v_modul_tickets_widget_meine, cockpit.v_modul_tickets_widget_status;"
    ```
 
+8. Freiwillig: Die Rolle `cockpit` hat danach noch die Leserechte aus 0.1.0 am Schema `tickets`, die niemand mehr braucht.
+   Entziehen, erst nach Schritt 7:
+
+   ```bash
+   docker compose exec -T <pg> psql -U postgres -v ON_ERROR_STOP=1 -d <db> <<'SQL'
+   REVOKE ALL ON tickets.ticket, tickets._migration FROM cockpit;
+   REVOKE ALL ON FUNCTION tickets.heute(timestamptz) FROM cockpit;
+   REVOKE ALL ON SCHEMA tickets FROM cockpit;
+   SQL
+   ```
+
 **Mit geänderten `domains` (Fork):** Haben Sie `domains` in Ihrem Manifest geändert, installieren Sie nicht aus diesem
 Repo (die Änderung ginge verloren), sondern aus einem eigenen Fork (oben unter „Links“). Der Installer ersetzt nur ein Modul mit derselben `quelle`. Setzen Sie deshalb vor
-Schritt 4 in Ihrem eingespielten Manifest (Stand 0.1.0) `quelle` auf den Fork und spielen Sie es noch einmal ein:
+Schritt 5 in Ihrem eingespielten Manifest (Stand 0.1.0) `quelle` auf den Fork und spielen Sie es noch einmal ein:
 
 ```bash
 docker compose exec -T cockpit node dist/cli/index.js modul-einspielen < cockpit-modul.yaml

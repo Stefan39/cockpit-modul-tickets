@@ -121,13 +121,13 @@ export async function instanzAnlegen(url: string): Promise<Instanz> {
   async function antragAnlegen(paket: Paket): Promise<number> {
     await pool.query(`UPDATE cockpit.eingriff SET status = 'fehlgeschlagen' WHERE art = 'modul-installieren' AND status = 'laeuft'`);
     const pruefung = await pool.query<{ id: number }>(
-      `INSERT INTO cockpit.modul_pruefung (quelle, version, angefragt_von) VALUES ('github.com/Stefan39/cockpit-modul-tickets', $1, 'konto-1') RETURNING id::int AS id`,
-      [paket.version],
+      `INSERT INTO cockpit.modul_pruefung (quelle, version, angefragt_von) VALUES ($1, $2, 'konto-1') RETURNING id::int AS id`,
+      [`github.com/${paket.quelle.besitzer}/${paket.quelle.repo}`, paket.version],
     );
     const pruefungId = pruefung.rows[0]?.id;
     await pool.query(
-      `UPDATE cockpit.modul_pruefung SET status = 'geprueft', "commit" = $2, inhalt_summe = $3, manifest = $4::jsonb, schritte = '{}', fremd = false WHERE id = $1`,
-      [pruefungId, paket.commit, paket.inhaltSumme, JSON.stringify({ kennung: KENNUNG })],
+      `UPDATE cockpit.modul_pruefung SET status = 'geprueft', "commit" = $2, inhalt_summe = $3, manifest = $4::jsonb, schritte = '{}', fremd = $5 WHERE id = $1`,
+      [pruefungId, paket.commit, paket.inhaltSumme, JSON.stringify({ kennung: KENNUNG }), paket.quelle.fremd],
     );
     const antrag = await pool.query<{ id: number }>(
       `INSERT INTO cockpit.eingriff (art, modul_kennung, pruefung_id, beantragt_von) VALUES ('modul-installieren', $1, $2, 'konto-1') RETURNING id::int AS id`,

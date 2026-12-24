@@ -214,6 +214,19 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
   });
 
   describe('Umstieg von 0.1.0 (von Hand eingerichtet)', () => {
+    /** Die alten Views, gelesen mit der Rolle, der sie gehören. */
+    async function alteInhalte(): Promise<unknown[][]> {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE cockpit');
+        return await inhalte(client, 'cockpit');
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    }
+
     const PASSWORT = 'altes-passwort-des-agenten';
     let alterAgent: pg.Client;
 
@@ -253,6 +266,21 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       expect(await modulZeile()).toEqual([expect.objectContaining({ aktiv: true, view_schema: null })]);
     });
 
+    it('nach installer-sql und vor der Installation: das alte Modul bleibt lesbar, der Agent schreibt', async () => {
+      await vonHandEinrichten();
+      await datenAnlegen();
+      const vorher = await alteInhalte();
+
+      await instanz.einrichten(['tickets']);
+
+      expect(await alteInhalte()).toEqual(vorher);
+      expect((await seite('/module/tickets')).html).toContain('Vom Agenten');
+      await alsAltemAgenten(async (agent) => {
+        await agent.query("UPDATE tickets.ticket SET titel = 'Nach der Übergabe' WHERE id = 'jira-n-1'");
+      });
+      expect((await seite('/module/tickets')).html).toContain('Nach der Übergabe');
+    });
+
     it('nach installer-sql: dieselben Zeilen, der Agent schreibt mit seinem Passwort weiter, die alten Views stören nicht', async () => {
       await vonHandEinrichten();
       await datenAnlegen();
@@ -273,19 +301,13 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
         { version: 2, herkunft: 'hand:tickets/0002_abgleich.sql' },
       ]);
       expect(await passwortPruefwert()).toEqual(pruefwert);
+      const zurueck = await instanz.befehl(['modul-einspielen'], readFileSync(`${ALT}/cockpit-modul.yaml`, 'utf8'));
+      expect(zurueck.code).not.toBe(0);
       await pool.query("UPDATE tickets.sperre SET gemeldet_am = NULL");
       await pool.query("UPDATE tickets.auftrag SET gemeldet_am = NULL");
       await alsAltemAgenten(vorlagenAusfuehren);
 
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query('SET LOCAL ROLE cockpit');
-        expect(await inhalte(client, 'cockpit')).toEqual(await inhalte(instanz.leser as pg.Pool, 'tickets'));
-      } finally {
-        await client.query('ROLLBACK');
-        client.release();
-      }
+      expect(await alteInhalte()).toEqual(await inhalte(instanz.leser as pg.Pool, 'tickets'));
       await installieren();
       expect((await seite('/module/tickets')).html).toContain('Vom Agenten');
     });
@@ -307,18 +329,33 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       expect(await instanz.installieren(fork)).toEqual({ ok: true });
     });
 
-    it('die alten Views entfernt die Anweisung aus dem Handbuch; das Modul läuft weiter', async () => {
+    it('alte Views und Rechte der Rolle cockpit entfernen die Anweisungen aus dem Handbuch; Modul und Agent laufen weiter', async () => {
       await vonHandEinrichten();
       await datenAnlegen();
       await instanz.einrichten(['tickets']);
       await installieren();
-      const anweisung = /DROP VIEW cockpit\.[^;]+;/.exec(readFileSync('docs/handbuch/betreuer/tickets.md', 'utf8'))?.[0] ?? '';
+      const handbuch = readFileSync('docs/handbuch/betreuer/tickets.md', 'utf8');
+      const anweisungen = [/DROP VIEW cockpit\.[^;]+;/, /REVOKE ALL[^']+(?=\n\s*SQL)/].map((muster) => muster.exec(handbuch)?.[0] ?? '');
 
-      await pool.query(anweisung);
+      for (const anweisung of anweisungen) {
+        await pool.query(anweisung);
+      }
 
       const alt = await pool.query("SELECT viewname FROM pg_views WHERE schemaname = 'cockpit' AND viewname LIKE 'v_modul_tickets_%'");
       expect(alt.rows).toEqual([]);
+      const rest = await pool.query(
+        `SELECT has_schema_privilege('cockpit', 'tickets', 'USAGE') AS schema,
+                (SELECT count(*)::int FROM pg_class c, aclexplode(c.relacl) a WHERE c.relnamespace = 'tickets'::regnamespace AND a.grantee = 'cockpit'::regrole) AS tabellen,
+                (SELECT count(*)::int FROM pg_proc p, aclexplode(p.proacl) a WHERE p.pronamespace = 'tickets'::regnamespace AND a.grantee = 'cockpit'::regrole) AS funktionen`,
+      );
+      expect(rest.rows).toEqual([{ schema: false, tabellen: 0, funktionen: 0 }]);
+      await alsAltemAgenten(async (agent) => {
+        await agent.query("UPDATE tickets.sperre SET gemeldet_am = NULL; UPDATE tickets.auftrag SET gemeldet_am = NULL");
+        await vorlagenAusfuehren(agent);
+      });
+      await installieren();
       expect((await seite('/module/tickets')).html).toContain('Vom Agenten');
+      expect((await seite('/widget/tickets.status')).html).toContain('Im Review');
     });
   });
 });
