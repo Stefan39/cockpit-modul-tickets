@@ -5,8 +5,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { satisfies } from 'semver';
 import { describe, expect, it } from 'vitest';
+import { paketPruefen } from '@stefan39/cockpit/installer/paket';
 import { manifestAusText, type ModulManifest } from '@stefan39/cockpit/module/manifest/schema';
 import { KERN_VERSION, MANIFEST_DATEI } from './hilfen.js';
+import { paketLesen } from './paket.js';
 
 const TEXT = readFileSync(MANIFEST_DATEI, 'utf8');
 const PAKET = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string; license: string };
@@ -25,9 +27,9 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(ergebnis.ok ? 'gültig' : ergebnis.grund).toBe('gültig');
   });
 
-  it('verlangt Kern 2.6 und passt zum Paket', () => {
+  it('verlangt Kern 2.8 und passt zum Paket', () => {
     const manifest = geprueft();
-    expect(manifest.kern).toBe('>=2.6.0');
+    expect(manifest.kern).toBe('>=2.8.0');
     expect(manifest.version).toBe(PAKET.version);
     expect(manifest.lizenz).toBe(PAKET.license);
   });
@@ -42,7 +44,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(manifest.gruppe).toEqual({ kennung: 'tickets', name: 'Tickets' });
     expect(manifest.menue).toEqual([{ kennung: 'tickets', text: 'Tickets', pfad: '/module/tickets' }]);
     expect(manifest.bietet).toEqual([{ kennung: 'ticket', name: 'Ticket erzeugen' }]);
-    expect(manifest.agenten.map((agent) => agent.kennung)).toEqual(['tickets-sync']);
+    expect(manifest.agenten.map((agent) => [agent.kennung, agent.datenbank])).toEqual([['tickets-sync', true]]);
     expect(manifest.ereignisse.map((ereignis) => [ereignis.kennung, ereignis.schwere])).toEqual([
       ['auftrag-gescheitert', 'stoerung'],
       ['abgleich-gestoert', 'stoerung'],
@@ -78,7 +80,23 @@ describe('Manifest cockpit-modul.yaml', () => {
   it('die Views zu Ansicht und Widgets liegen im Paket', () => {
     const manifest = geprueft();
     for (const view of [manifest.ansicht?.view, ...manifest.widgets.map((widget) => widget.quelle.view)]) {
-      expect(existsSync(`sql/cockpit/${String(view)}.sql`)).toBe(true);
+      expect(existsSync(`sql/views/${String(view)}.sql`)).toBe(true);
     }
+  });
+
+  const pruefen = (kernVersion: string): ReturnType<typeof paketPruefen> =>
+    paketPruefen(paketLesen(), { kernVersion, belegteSchemata: new Map(), rollen: new Set() });
+
+  it('der Arbeitsbaum ist ein Paket, das der Installer annimmt', () => {
+    const ergebnis = pruefen(KERN_VERSION);
+    expect(ergebnis.ok ? 'gültig' : ergebnis.grund).toBe('gültig');
+    if (!ergebnis.ok) return;
+    expect(ergebnis.migrationen.map((migration) => migration.datei)).toEqual(['sql/tickets/0001_ticket.sql', 'sql/tickets/0002_abgleich.sql']);
+    expect(ergebnis.views.map((view) => view.name)).toEqual(['v_modul_tickets_ticket', 'v_modul_tickets_widget_meine', 'v_modul_tickets_widget_status']);
+    expect(ergebnis.rechte).toContain('TO tickets_agent;');
+  });
+
+  it('einen Kern vor 2.8 lehnt der Installer ab', () => {
+    expect(pruefen('2.7.0')).toEqual({ ok: false, grund: expect.stringContaining('braucht Cockpit >=2.8.0, installiert ist 2.7.0') as string });
   });
 });

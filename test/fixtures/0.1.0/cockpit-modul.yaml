@@ -1,0 +1,80 @@
+# yaml-language-server: $schema=node_modules/@stefan39/cockpit/schema/cockpit-modul.schema.json
+#
+# Modul „Tickets“ (COPI-260): offene Tickets im Cockpit sehen. Der Agent `tickets-sync` liest sie aus Jira in das
+# Fachschema `tickets` (`sql/tickets/`), die Views in `sql/cockpit/` zeigen sie im Cockpit. Andere Module beauftragen
+# es mit der Fähigkeit `ticket`. Felder: Modul-Manifest und Modul-Vertrag im Kern.
+#
+# Links führen nur auf `atlassian.net`. Wer ein anderes Ticketsystem nutzt, ändert `domains` vor dem Einspielen.
+manifest: 1
+kennung: tickets
+name: Tickets
+version: 0.1.0
+lizenz: Apache-2.0
+herausgeber: "Stefan Jacomeit"
+quelle: "git+https://github.com/Stefan39/cockpit-modul-tickets.git"
+kern: ">=2.6.0"
+art: fach
+gruppe:
+  kennung: tickets
+  name: Tickets
+menue:
+  - kennung: tickets
+    text: Tickets
+    pfad: /module/tickets
+widgets:
+  - kennung: meine
+    titel: Meine offenen Tickets
+    groessen:
+      min: 2x1
+      standard: 2x1
+    quelle:
+      view: v_modul_tickets_widget_meine
+      konto: konto_email
+      verweis: ticket_id
+  - kennung: status
+    titel: Tickets nach Status
+    groessen:
+      min: 1x1
+      standard: 1x1
+    quelle:
+      view: v_modul_tickets_widget_status
+einstellungen: []
+rechte: []
+agenten:
+  - kennung: tickets-sync
+    name: Tickets-Abgleich
+    zweck: Liest Tickets aus Jira in das Fachschema tickets und legt Tickets für Aufträge anderer Module an.
+    vorlagen: [vorlagen/tickets-sync.n8n.json]
+ereignisse:
+  - kennung: auftrag-gescheitert
+    name: Ticket zu einem Auftrag nicht angelegt
+    schwere: stoerung
+  - kennung: abgleich-gestoert
+    name: Abgleich mit Jira gestört
+    schwere: stoerung
+bietet:
+  - kennung: ticket
+    name: Ticket erzeugen
+ansicht:
+  kennung: tickets
+  art: fach
+  menuename: Tickets
+  ansicht: liste-detail
+  view: v_modul_tickets_ticket
+  spalten:
+    - { name: titel, label: "Titel" }
+    - { name: schluessel, label: "Schlüssel" }
+    - { name: projekt, label: "Projekt" }
+    - { name: ticket_status, label: "Jira-Status" }
+    - { name: zustaendig, label: "Zuständig" }
+    - { name: typ, label: "Typ" }
+    - { name: prioritaet, label: "Priorität" }
+    - { name: faellig, label: "Fällig" }
+    - { name: link, label: "Link", format: link, domains: [atlassian.net] }
+    - { name: aktualisiert_am, label: "Zuletzt geändert", format: zeitpunkt }
+  filter: [projekt, ticket_status, zustaendig]
+  rollen: [betriebs_admin, betrieb_mitarbeiter]
+  eingriffe: []
+  fach: { schema: tickets, mindestens: 2 }
+  agent: tickets-sync
+  statuswoerter: { rot: "Überfällig", gelb: "In Arbeit", gruen: "Offen" }
