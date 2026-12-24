@@ -112,8 +112,8 @@ Der Workflow ruft in Jira nur zwei Dinge auf: die Suche (`GET /search/jql`) und 
 **Kein zweites Ticket:** War ein Auftrag schon vor dem Lauf angenommen (ein früherer Lauf ist abgebrochen) und findet die
 Suche nichts, wartet der Agent und legt frühestens 10 Minuten nach dem letzten Versuch an. Scheitert die Suche,
 legt er nie an. Den Stand dazu hält `tickets.auftrag`. Die Sperre in `tickets.sperre` läuft nach 15 Minuten von selbst ab,
-ein Lauf höchstens 10 Minuten (Zeitgrenze des Workflows). **Die Zeitgrenze (Workflow → Settings → Timeout Workflow) nicht
-entfernen oder über 15 Minuten setzen.** Ein Lauf, der die Sperre nicht mehr hält, legt nichts an und markiert nichts als
+ein Lauf höchstens 10 Minuten (Zeitgrenze des Workflows). **Die Zeitgrenze (Workflow → Settings → Timeout Workflow) bei
+10 Minuten lassen.** Ein Lauf, der die Sperre nicht mehr hält, legt nichts an und markiert nichts als
 erledigt.
 
 ### Jira-Token
