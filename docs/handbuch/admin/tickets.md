@@ -3,6 +3,14 @@
 Das Modul ist ein **Fachmodul**: Die Tickets sind Daten Ihres Betriebs. Die Betreuung sieht es nur, wenn Sie es unter
 Verwaltung → Betreuung freigeben (wie jedes Fachmodul).
 
+## Installieren
+
+Unter **Verwaltung → Module → Modul hinzufügen**: Adresse `https://github.com/Stefan39/cockpit-modul-tickets`, Version
+`0.2.0`. Vorher eine Sicherung der Datenbank anlegen lassen. Den Abgleich richtet danach die Betreuung ein
+([Betreuer-Handbuch](../betreuer/tickets.md)); war das Modul schon von Hand eingerichtet, braucht sie vorher den Abschnitt
+„Von 0.1.0 umsteigen“. Ein Fork dieses Repos, etwa für ein anderes Ticketsystem, ist eine fremde Quelle: ihn installiert
+nur ein Betriebs-Admin mit dem Häkchen „Ich vertraue dieser Quelle“.
+
 ## Rechte
 
 Eigene Rechte bringt das Modul nicht mit. Wer das Modul sieht (Betriebs-Admins und Mitarbeiter), sieht alle abgeglichenen
