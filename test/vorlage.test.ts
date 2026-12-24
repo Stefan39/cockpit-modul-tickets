@@ -59,13 +59,20 @@ describe('Vorlage tickets-sync', () => {
   it('keine Geheimnisse und keine echten Adressen; Einstellungen sind Platzhalter', () => {
     expect(text).not.toMatch(/cpk_|jacomeit|Bearer |Basic [A-Za-z0-9]|ATATT/);
     for (const adresse of text.match(/https?:\/\/[^\s"'`)\\]+/g) ?? []) {
-      expect(adresse).toMatch(/^https:\/\/(cockpit\.example|api\.atlassian\.com\/ex\/jira\/|beispiel\.invalid\.atlassian\.net)/);
+      expect(adresse).toMatch(/^https:\/\/api\.atlassian\.com\/ex\/jira\//);
     }
-    expect(EINSTELLUNGEN).toMatchObject({ cloudId: '<cloud-id>', instanz: '<instanz>', jiraSeite: 'https://beispiel.invalid.atlassian.net', vorgangstyp: 'Task' });
+    expect(Object.keys(EINSTELLUNGEN)).toHaveLength(7);
+    for (const wert of Object.values(EINSTELLUNGEN)) expect(wert).toMatch(/^<[^<>]+>$/);
   });
 
   it('kein HTTP-Knoten wiederholt von selbst (Anlegen wäre sonst doppelt)', () => {
     expect(http.filter((k) => 'retryOnFail' in k)).toEqual([]);
+  });
+
+  it('HTTP-Anfragen je Item starten nacheinander, nicht alle zugleich', () => {
+    const gebuendelt = http.map((k) => (k.parameters.options as { batching?: { batch: unknown } }).batching?.batch).filter(Boolean);
+    expect(gebuendelt.length).toBeGreaterThanOrEqual(6);
+    for (const batch of gebuendelt) expect(batch).toEqual({ batchSize: 1, batchInterval: 250 });
   });
 
   it('Annehmen geht ohne Rumpf und ohne Content-Type', () => {

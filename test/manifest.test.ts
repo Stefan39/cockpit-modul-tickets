@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { satisfies } from 'semver';
 import { describe, expect, it } from 'vitest';
 import { manifestAusText, type ModulManifest } from '@stefan39/cockpit/module/manifest/schema';
-import { KERN_VERSION, KERN_VORLAEUFIG, MANIFEST_DATEI } from './hilfen.js';
+import { KERN_VERSION, MANIFEST_DATEI } from './hilfen.js';
 
 const TEXT = readFileSync(MANIFEST_DATEI, 'utf8');
 const PAKET = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string; license: string };
@@ -32,8 +32,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(manifest.lizenz).toBe(PAKET.license);
   });
 
-  // Übersprungen, solange der Kern auf einen Commit festgelegt ist (er nennt sich dort noch 2.5.0); siehe `hilfen.ts`.
-  it.skipIf(KERN_VORLAEUFIG)('passt zur installierten Kernversion', () => {
+  it('passt zur installierten Kernversion', () => {
     expect(satisfies(KERN_VERSION, geprueft().kern)).toBe(true);
   });
 

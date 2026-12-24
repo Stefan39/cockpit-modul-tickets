@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   abgleichPlanen,
+  auftraegeAuswaehlen,
   ausJira,
   auftragLabel,
   auftragNachJira,
@@ -128,6 +129,11 @@ describe('seitenLesen (Review Focus 3)', () => {
     body: { issues: schluessel.map((s) => issue(s)), ...(weiter === undefined ? {} : { nextPageToken: weiter }) },
   });
 
+  it('isLast false mit nextPageToken und leere warnings sind in Ordnung', () => {
+    const erste = { statusCode: 200, headers: {}, body: { issues: [], isLast: false, nextPageToken: 't', warnings: [] } };
+    expect(seitenLesen([erste, seite([])]).vollstaendig).toBe(true);
+  });
+
   it('alle Seiten bis ohne nextPageToken: vollständig', () => {
     const ergebnis = seitenLesen([seite(['A-1'], 't1'), seite(['A-2'])]);
     expect(ergebnis.vollstaendig).toBe(true);
@@ -141,6 +147,8 @@ describe('seitenLesen (Review Focus 3)', () => {
     ['Netzfehler', [{ error: { message: 'ECONNRESET' } }], 'keine Antwort'],
     ['Seiten abgebrochen', [seite(['A-1'], 't1')], 'nicht alle Seiten'],
     ['keine Antwort', [], 'keine Antwort'],
+    ['isLast false ohne nextPageToken', [{ statusCode: 200, headers: {}, body: { issues: [], isLast: false } }], 'gekürzt'],
+    ['Warnungen auf einer früheren Seite', [{ statusCode: 200, headers: {}, body: { issues: [], nextPageToken: 't', warnings: ['x'] } }, seite(['A-2'])], 'Warnung'],
     ['200 ohne issues', [{ statusCode: 200, headers: {}, body: {} }], 'HTTP 200'],
     ['200 als nicht angemeldet', [{ statusCode: 200, headers: { 'x-seraph-loginreason': 'AUTHENTICATED_FAILED' }, body: { issues: [] } }], 'nicht angemeldet'],
   ])('%s: unvollständig mit Grund', (_, seiten, grund) => {
@@ -174,7 +182,13 @@ describe('abgleichPlanen', () => {
   it('Schonfrist: ein frisch angelegtes Ticket wird nicht erledigt, solange der Suchindex es nicht liefert', () => {
     const frisch = zeile('A-5', { erstellt_am: '2026-12-24T11:45:00.000Z' });
     const alt = zeile('A-6', { erstellt_am: '2026-12-24T11:00:00.000Z' });
-    expect(abgleichPlanen({ gelesen: [], vollstaendig: true, bestand: [frisch, alt], jetzt: JETZT }).erledigt).toEqual(['jira-a-6']);
+    expect(abgleichPlanen({ gelesen: gelesen('A-1'), vollstaendig: true, bestand: [frisch, alt], jetzt: JETZT }).erledigt).toEqual(['jira-a-6']);
+  });
+
+  it('keine Treffer bei offenem Bestand: nichts erledigt, als leer gemeldet', () => {
+    expect(abgleichPlanen({ gelesen: [], vollstaendig: true, bestand: [zeile('A-1')], jetzt: JETZT })).toEqual({ upserts: [], erledigt: [], leer: true });
+    const frisch = zeile('A-5', { erstellt_am: '2026-12-24T11:45:00.000Z' });
+    expect(abgleichPlanen({ gelesen: [], vollstaendig: true, bestand: [frisch], jetzt: JETZT }).leer).toBe(false);
   });
 
   it('dasselbe Ticket auf zwei Seiten wird einmal geschrieben', () => {
@@ -243,6 +257,12 @@ describe('Aufträge', () => {
     ['Suche gescheitert nach langer Wartezeit: nie anlegen', { angenommen: true, gefunden: undefined, wartetSeit: vor(600) }, 'warten'],
   ])('auftragSchritt – %s', (_, fall, schritt) => {
     expect(auftragSchritt({ auftrag: auftrag({ angenommen: fall.angenommen }), gefunden: fall.gefunden, wartetSeit: fall.wartetSeit, jetzt })).toBe(schritt);
+  });
+
+  it('auftraegeAuswaehlen: höchstens 20, nie bearbeitete zuerst, dann die am längsten liegenden', () => {
+    const alle = Array.from({ length: 30 }, (_, n) => ({ id: String(n + 1) }));
+    const bearbeitet = Object.fromEntries(alle.slice(0, 25).map((a) => [a.id, vor(100 - Number(a.id))]));
+    expect(auftraegeAuswaehlen(alle, bearbeitet).map((a) => a.id)).toEqual(['26', '27', '28', '29', '30', ...alle.slice(0, 15).map((a) => a.id)]);
   });
 
   it('istAblehnung: nur endgültige Antworten von Jira', () => {

@@ -6,12 +6,12 @@
  */
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { cliAusfuehren } from '@stefan39/cockpit/cli/befehle';
 import { apiTokenAnlegen } from '@stefan39/cockpit/intern/token-speicher';
 import { buildApp } from '@stefan39/cockpit/server/app';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
-import { KERN_VORLAEUFIG, MANIFEST_DATEI, rolleAnlegen, ticket, ticketsNeuEinspielen } from './hilfen.js';
+import { MANIFEST_DATEI, rolleAnlegen, ticket, ticketsNeuEinspielen } from './hilfen.js';
 import { Absturz, ausfuehren, type Anfrage, type Antwort, type Workflow } from './n8n.js';
 import { VORLAGE_DATEI } from '../scripts/vorlage-bauen.mjs';
 
@@ -80,10 +80,22 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
   /** Lässt eine Anweisung an die Datenbank scheitern. */
   let sqlStoerung: (query: string, parameter: string[]) => boolean;
   let einstellungen: Record<string, string>;
+  let wirftGanz: string | undefined;
+  /** Anlege-Aufrufe, vor denen kein frischer Merker in der Datenbank stand. */
+  let ohneMerker: number;
   const workflow = JSON.parse(readFileSync(VORLAGE_DATEI, 'utf8')) as Workflow;
 
   async function http(anfrage: Anfrage): Promise<Antwort> {
-    if (anfrage.url.host === 'api.atlassian.com') return jira.antworten(anfrage);
+    if (anfrage.url.host === 'api.atlassian.com') {
+      if (anfrage.methode === 'POST') {
+        const nummer = /-auftrag-(\d+)/.exec(anfrage.rumpf ?? '')?.[1];
+        const merker = await pool.query("SELECT 1 FROM tickets.auftrag WHERE auftrag_id = $1 AND wartet_seit > now() - interval '1 minute'", [nummer]);
+        if (merker.rowCount !== 1) ohneMerker += 1;
+      }
+      const antwort = jira.antworten(anfrage);
+      await verzoegern();
+      return antwort;
+    }
     const gestoert = cockpit(anfrage);
     if (gestoert === 'netz') throw new Error('ECONNRESET');
     if (gestoert !== undefined) return gestoert;
@@ -104,6 +116,9 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
     return kopie;
   }
 
+  /** Lässt eine Antwort erst zu, wenn diese Arbeit fertig ist. */
+  let verzoegern: () => Promise<unknown> | undefined;
+
   async function laufen(absturzNach?: string): Promise<Set<string>> {
     lauf += 1;
     return ausfuehren(ausgefuellt(), {
@@ -113,6 +128,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
         return (await agent.query<Record<string, unknown>>(query, parameter)).rows;
       },
       lauf: String(lauf),
+      wirftGanz,
       ...(absturzNach === undefined ? {} : { absturzNach }),
     });
   }
@@ -181,7 +197,6 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
     } finally {
       client.release();
     }
-    if (KERN_VORLAEUFIG) vi.stubEnv('COCKPIT_VERSION', '2.6.0');
     lauf += 1;
     const code = await cliAusfuehren(['modul-einspielen', '--herkunft', `ablauf@${String(process.pid)}-${String(lauf)}:cockpit-modul.yaml`], {
       pool,
@@ -191,12 +206,22 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
       eingabeLesen: () => Promise.resolve(readFileSync(MANIFEST_DATEI, 'utf8')),
     });
     expect(code).toBe(0);
-    vi.unstubAllEnvs();
     marke = (await pool.query<{ id: string }>('SELECT coalesce(max(id), 0)::text AS id FROM cockpit.ereignis')).rows[0]?.id ?? '0';
     jira = new Jira();
     cockpit = () => undefined;
     sqlStoerung = () => false;
-    einstellungen = { cloudId: 'cloud-test', instanz: 'beispiel' };
+    einstellungen = {
+      cloudId: 'cloud-test',
+      jiraSeite: SEITE,
+      leseProjekte: 'DEMO',
+      zielProjekt: 'DEMO',
+      vorgangstyp: 'Task',
+      cockpitUrl: 'https://cockpit.example',
+      instanz: 'beispiel',
+    };
+    wirftGanz = undefined;
+    verzoegern = () => undefined;
+    ohneMerker = 0;
   });
 
   afterAll(async () => {
@@ -236,6 +261,38 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
       expect(await ereignisse()).toEqual([{ schluessel: 'tickets.abgleich-gestoert', daten: { titel: `Störung: Lesen aus Jira (${grund})` } }]);
     });
 
+    it('keine Treffer bei offenem Bestand: Störung statt alles erledigt', async () => {
+      await ticket(pool, 'A-1');
+      await pool.query("UPDATE tickets.ticket SET erstellt_am = now() - interval '1 day'");
+      await expect(laufen()).rejects.toThrow('keine Treffer bei offenem Bestand');
+      expect(await bestand()).toEqual([['A-1', 'offen']]);
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['isLast false ohne nextPageToken', { isLast: false }],
+      ['Warnungen', { warnings: ['Projekt unbekannt'] }],
+    ])('gekürzte Antwort (%s): nichts erledigt; die Label-Suche legt dann nie an', async (_, zusatz) => {
+      await ticket(pool, 'A-1');
+      await pool.query("UPDATE tickets.ticket SET erstellt_am = now() - interval '1 day'");
+      await auftrag();
+      jira.stoerung = (a) => (a.methode === 'GET' ? { statusCode: 200, headers: {}, body: { issues: [], ...zusatz } } : undefined);
+      await expect(laufen()).rejects.toThrow('tickets-sync gestört');
+      await warten();
+      await expect(laufen()).rejects.toThrow('tickets-sync gestört');
+      expect(await bestand()).toEqual([['A-1', 'offen']]);
+      expect(jira.angelegt).toHaveLength(0);
+    });
+
+    it.each<[string, Antwort, string]>([
+      ['Label-Suche 200 ohne issues', { statusCode: 200, headers: {}, body: {} }, 'Suche nach dem Ticket eines Auftrags (HTTP 200)'],
+      ['Anlegen 201 ohne Schlüssel', { statusCode: 201, headers: {}, body: {} }, 'Anlegen in Jira (HTTP 201)'],
+    ])('%s ist eine Störung', async (name, antwort, grund) => {
+      await auftrag();
+      const trifft = (a: Anfrage): boolean => (name.startsWith('Label') ? a.knoten === 'Label suchen' : a.methode === 'POST');
+      jira.stoerung = (a) => (trifft(a) ? antwort : undefined);
+      await expect(laufen()).rejects.toThrow(grund);
+    });
+
     it('scheitert die Meldung der Störung, holt der nächste Lauf sie nach', async () => {
       jira.stoerung = () => ({ statusCode: 401, headers: {}, body: {} });
       cockpit = (a) => (a.knoten === 'Störung melden' ? 'netz' : undefined);
@@ -247,7 +304,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
   });
 
   describe('Einstellungen', () => {
-    it.each(['cloudId', 'instanz'])('Platzhalter in %s: der Lauf bricht vor jeder Sperre und Anfrage ab', async (feld) => {
+    it.each(['cloudId', 'jiraSeite', 'leseProjekte', 'zielProjekt', 'vorgangstyp', 'cockpitUrl', 'instanz'])('Platzhalter in %s: der Lauf bricht vor jeder Sperre und Anfrage ab', async (feld) => {
       einstellungen[feld] = `<${feld}>`;
       await expect(laufen()).rejects.toThrow('Einstellungen ausfüllen');
       expect(jira.anfragen).toEqual([]);
@@ -265,6 +322,83 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
       await pool.query("UPDATE tickets.sperre SET bis = now() - interval '1 second'");
       expect(await laufen()).toContain('Tickets schreiben');
       expect(await laufen()).toContain('Tickets schreiben');
+    });
+  });
+
+  describe('Postgres-Knoten scheitert als Ganzes', () => {
+    /** Diese laufen weiter (n8n reicht die Eingabe durch): die Störung muss im Cockpit ankommen. */
+    const WEITER = ['Merker lesen', 'Merker schreiben', 'Schlüssel merken', 'Ticket eintragen', 'Ablehnung prüfen', 'Ablehnung vermerken'];
+    /** Diese beenden den Lauf: er steht in n8n als gescheitert. */
+    const ENDE = ['Sperre nehmen', 'Bestand lesen', 'Tickets schreiben', 'Reihenfolge lesen', 'Sperre freigeben', 'Störung prüfen', 'Störung vermerken'];
+
+    it('die Liste nennt alle Postgres-Knoten', () => {
+      expect(workflow.nodes.filter((k) => k.type.endsWith('postgres')).map((k) => k.name).sort()).toEqual([...WEITER, ...ENDE].sort());
+    });
+
+    it.each([...WEITER, ...ENDE])('„%s“: nie ein Anlegen ohne Merker, nie falsches erledigt, der Lauf ist gestört', async (name) => {
+      await ticket(pool, 'A-1');
+      await pool.query("UPDATE tickets.ticket SET erstellt_am = now() - interval '1 day'");
+      jira.offen('A-1');
+      await auftrag('idee-1', 'Gut');
+      await auftrag('idee-2', 'Abgelehnt');
+      // Störung prüfen und vermerken laufen nur bei einer Störung.
+      const lesenGestoert = name.startsWith('Störung');
+      jira.stoerung = (a) => {
+        if (a.methode === 'POST' && a.rumpf?.includes('Abgelehnt') === true) return { statusCode: 400, headers: {}, body: {} };
+        return lesenGestoert && a.knoten === 'Jira lesen' ? { statusCode: 429, headers: {}, body: {} } : undefined;
+      };
+      wirftGanz = name;
+      await expect(laufen()).rejects.toThrow(WEITER.includes(name) ? 'Datenbank bei einem Auftrag' : /Datenbank: /);
+      expect(ohneMerker).toBe(0);
+      expect((await bestand()).filter(([, k]) => k === 'erledigt')).toEqual([]);
+      if (WEITER.includes(name)) expect((await ereignisse()).map((e) => e.schluessel)).toContain('tickets.abgleich-gestoert');
+      if (name === 'Merker lesen' || name === 'Merker schreiben') expect(jira.angelegt).toHaveLength(0);
+    });
+
+    it('„Schlüssel merken“: die Rückmeldung nimmt den Schlüssel von Jira', async () => {
+      const id = await auftrag();
+      wirftGanz = 'Schlüssel merken';
+      await expect(laufen()).rejects.toThrow('Datenbank bei einem Auftrag');
+      expect((await stand(id)).schluessel).toBe('DEMO-101');
+    });
+  });
+
+  describe('Sperre verloren', () => {
+    /** Ein anderer Lauf übernimmt die Sperre, während dieser noch läuft. */
+    const uebernehmen = (): Promise<unknown> => pool.query("UPDATE tickets.sperre SET inhaber = 'anderer', bis = now() + interval '15 minutes'");
+
+    it('dann wird nichts erledigt und nichts angelegt', async () => {
+      await ticket(pool, 'A-1');
+      await ticket(pool, 'A-2');
+      await pool.query("UPDATE tickets.ticket SET erstellt_am = now() - interval '1 day'");
+      jira.offen('A-1');
+      await auftrag();
+      let uebernommen: Promise<unknown> | undefined;
+      jira.stoerung = () => {
+        uebernommen ??= uebernehmen();
+        return undefined;
+      };
+      verzoegern = () => uebernommen;
+      await expect(laufen()).rejects.toThrow('Datenbank bei einem Auftrag');
+      expect((await bestand()).filter(([, k]) => k === 'erledigt')).toEqual([]);
+      expect(jira.angelegt).toHaveLength(0);
+    });
+  });
+
+  describe('Obergrenze je Lauf', () => {
+    it('höchstens 20 Aufträge; neue kommen vor alten abgelehnten dran, keiner bleibt liegen', async () => {
+      for (let n = 1; n <= 25; n += 1) await auftrag(`alt-${String(n)}`, 'Abgelehnt');
+      jira.stoerung = (a) => (a.methode === 'POST' && a.rumpf?.includes('Abgelehnt') === true ? { statusCode: 400, headers: {}, body: {} } : undefined);
+      const versuche = (): number => jira.anfragen.filter((a) => a === 'POST /issue').length;
+      await laufen();
+      expect(versuche()).toBe(20);
+      await laufen();
+      expect(versuche()).toBe(25);
+      const neu = await auftrag('neu', 'Gut');
+      await warten();
+      await laufen();
+      expect(versuche()).toBe(45);
+      expect((await stand(neu)).schluessel).toBe('DEMO-101');
     });
   });
 

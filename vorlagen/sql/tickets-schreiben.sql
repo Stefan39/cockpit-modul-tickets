@@ -1,5 +1,6 @@
 -- n8n-Knoten „Tickets schreiben“: der Plan aus `abgleichPlanen` als Base64-JSON `{upserts, erledigt}` in einer Anweisung.
--- Die Löschmarke (`geloescht_am`) setzen nur Menschen; sie bleibt. Nie DELETE.
+-- Die Löschmarke (`geloescht_am`) setzen nur Menschen; sie bleibt. Nie DELETE. `erledigt` markiert nur der Lauf, der die
+-- Sperre noch hält ($2 seine Kennung).
 WITH eingabe AS (
     SELECT convert_from(decode($1, 'base64'), 'UTF8')::jsonb AS j
 ), geschrieben AS (
@@ -32,6 +33,7 @@ WITH eingabe AS (
     UPDATE tickets.ticket
        SET status_kategorie = 'erledigt', aktualisiert_am = now(), abgeglichen_am = now()
      WHERE quelle = 'jira' AND geloescht_am IS NULL AND status_kategorie <> 'erledigt'
+       AND EXISTS (SELECT 1 FROM tickets.sperre WHERE name = 'tickets-sync' AND inhaber = $2 AND bis > now())
        AND id IN (SELECT jsonb_array_elements_text(eingabe.j -> 'erledigt') FROM eingabe)
     RETURNING 1
 )

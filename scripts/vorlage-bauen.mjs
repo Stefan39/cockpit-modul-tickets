@@ -53,7 +53,7 @@ const AUFTRAG = "$('Aufträge').item.json";
 const JIRA = `'https://api.atlassian.com/ex/jira/' + ${E}.cloudId + '/rest/api/3`;
 const FELDER = 'summary,project,issuetype,status,priority,assignee,duedate,created,updated';
 const ANTWORT = { response: { response: { fullResponse: true, neverError: true } }, timeout: 30_000 };
-const EINZELN = { batching: { batch: { batchSize: 1, batchInterval: 0 } } };
+const EINZELN = { batching: { batch: { batchSize: 1, batchInterval: 250 } } };
 
 /** @param {string} pfad */
 const jira = (pfad) => `={{ ${JIRA}${pfad}' }}`;
@@ -132,11 +132,11 @@ function wenn(bedingung) {
 /** Die Platzhalter im Knoten „Einstellungen“. */
 export const EINSTELLUNGEN = {
   cloudId: '<cloud-id>',
-  jiraSeite: 'https://beispiel.invalid.atlassian.net',
-  leseProjekte: 'DEMO',
-  zielProjekt: 'DEMO',
-  vorgangstyp: 'Task',
-  cockpitUrl: 'https://cockpit.example',
+  jiraSeite: '<jira-seite>',
+  leseProjekte: '<lese-projekte>',
+  zielProjekt: '<ziel-projekt>',
+  vorgangstyp: '<vorgangstyp>',
+  cockpitUrl: '<cockpit-adresse>',
   instanz: '<instanz>',
 };
 
@@ -183,10 +183,11 @@ export function vorlageBauen() {
     })],
     ['Bestand lesen', [6, 0], postgres('bestand-lesen.sql', undefined, { executeOnce: true, alwaysOutputData: true })],
     ['Abgleich', [7, 0], codeKnoten('abgleich.js')],
-    ['Tickets schreiben', [8, 0], postgres('tickets-schreiben.sql', '={{ $json.schreiben_base64 }}')],
+    ['Tickets schreiben', [8, 0], postgres('tickets-schreiben.sql', '={{ $json.schreiben_base64 }},{{ $execution.id }}')],
 
     ['Aufträge holen', [9, 0], { ...http('cockpit', { url: cockpit("'/intern/vorgaenge/auftraege?an=tickets'"), options: ANTWORT }), executeOnce: true }],
-    ['Aufträge', [10, 0], codeKnoten('auftraege.js')],
+    ['Reihenfolge lesen', [10, 0], postgres('reihenfolge-lesen.sql', undefined, { executeOnce: true })],
+    ['Aufträge', [10.5, 0], codeKnoten('auftraege.js')],
     ['Annehmen', [11, 0], http('cockpit', {
       method: 'POST',
       // Ohne Rumpf und ohne Content-Type, sonst lehnt das Cockpit ab.
@@ -197,12 +198,12 @@ export function vorlageBauen() {
     ['Label suchen', [13, 0], suche(`${AUFTRAG}.jql`, '2', 'summary', { ...ANTWORT, ...EINZELN })],
     ['Merker lesen', [14, 0], postgres('merker-lesen.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
     ['Schritt', [15, 0], codeKnoten('schritt.js')],
-    ['Merker schreiben', [16, 0], postgres('merker-schreiben.sql', '={{ $json.merker_base64 }}', JE_AUFTRAG)],
-    ['Anlegen?', [17, 0], wenn("$('Schritt').item.json.schritt === 'anlegen'")],
+    ['Merker schreiben', [16, 0], postgres('merker-schreiben.sql', '={{ $json.merker_base64 }},{{ $execution.id }}', JE_AUFTRAG)],
+    ['Anlegen?', [17, 0], wenn("$json.auftrag_id !== undefined && $json.schritt === 'anlegen'")],
     ['Jira anlegen', [18, -1], http('jira', { url: jira('/issue'), ...json("JSON.stringify($('Schritt').item.json.rumpf)"), options: { ...ANTWORT, ...EINZELN } })],
     ['Angelegt?', [19, -1], wenn('$json.statusCode === 201 && Boolean($json.body && $json.body.key)')],
     ['Schlüssel merken', [20, -2], postgres('schluessel-merken.sql', `={{ ${AUFTRAG}.id }},{{ $json.body.key }}`, JE_AUFTRAG)],
-    ['Angelegtes melden', [21, -2], http('cockpit', meldung())],
+    ['Angelegtes melden', [21, -2], http('cockpit', meldung("$('Jira anlegen').item.json.body.key"))],
     ['Angelegtes gemeldet?', [22, -2], gemeldet],
     ['Abgelehnt?', [20, -1], wenn(`[${ABLEHNUNGEN.join(', ')}].includes($json.statusCode)`)],
     ['Ablehnung prüfen', [21, -1], postgres('ablehnung-pruefen.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
@@ -214,11 +215,12 @@ export function vorlageBauen() {
     })],
     ['Ablehnung angenommen?', [24, -1], wenn('$json.statusCode === 201')],
     ['Ablehnung vermerken', [25, -1], postgres('ablehnung-vermerken.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
-    ['Gefunden?', [18, 1], wenn("$('Schritt').item.json.schritt === 'melden'")],
-    ['Gefundenes melden', [21, 1], http('cockpit', meldung())],
+    ['Gefunden?', [18, 1], wenn("$json.auftrag_id !== undefined && $json.schritt === 'melden'")],
+    ['Gefundenes melden', [21, 1], http('cockpit', meldung('$json.schluessel'))],
     ['Gefundenes gemeldet?', [22, 1], gemeldet],
     ['Ticket eintragen', [23, 0], postgres('ticket-eintragen.sql', `={{ $('Schritt').item.json.neu_base64 }},{{ $json.body.schluessel }}`, JE_AUFTRAG)],
 
+    ['Eingetragen?', [24, 0], wenn('$json.geschrieben !== undefined')],
     ['Datenbankfehler', [19, 2], { type: 'n8n-nodes-base.noOp', typeVersion: 1, parameters: {} }],
 
     ['Sperre freigeben', [9, 4], postgres('sperre-freigeben.sql', '={{ $execution.id }}', { alwaysOutputData: true })],
@@ -246,7 +248,8 @@ export function vorlageBauen() {
     'Bestand lesen': nach('Abgleich'),
     Abgleich: nach('Tickets schreiben'),
     'Tickets schreiben': nach(['Aufträge holen', 'Sperre freigeben']),
-    'Aufträge holen': nach('Aufträge'),
+    'Aufträge holen': nach('Reihenfolge lesen'),
+    'Reihenfolge lesen': nach('Aufträge'),
     Aufträge: nach('Annehmen'),
     Annehmen: nach('Angenommen?'),
     'Angenommen?': nach('Label suchen'),
@@ -266,7 +269,8 @@ export function vorlageBauen() {
     'Ablehnung melden': nach('Ablehnung angenommen?'),
     'Ablehnung angenommen?': nach('Ablehnung vermerken'),
     'Ablehnung vermerken': jeAuftrag(),
-    'Ticket eintragen': jeAuftrag(),
+    'Ticket eintragen': jeAuftrag('Eingetragen?'),
+    'Eingetragen?': nach([], 'Datenbankfehler'),
     'Gefunden?': nach('Gefundenes melden'),
     'Gefundenes melden': nach('Gefundenes gemeldet?'),
     'Gefundenes gemeldet?': nach('Ticket eintragen'),
@@ -290,11 +294,11 @@ export function vorlageBauen() {
   return `${JSON.stringify(workflow, null, 2)}\n`;
 }
 
-/** `POST …/erledigt` mit dem Schlüssel aus dem Item (Ausgabe von „Merker schreiben“ bzw. „Schlüssel merken“). */
-function meldung() {
+/** `POST …/erledigt`. @param {string} schluessel Ausdruck: aus „Merker schreiben“ (gefunden) bzw. der Antwort von Jira (angelegt) */
+function meldung(schluessel) {
   return {
     url: cockpit(`'/intern/vorgaenge/auftraege/' + ${AUFTRAG}.id + '/erledigt?modul=tickets'`),
-    ...json(`JSON.stringify({ schluessel: $json.schluessel, url: ${E}.jiraSeite.replace(/\\/+$/, '') + '/browse/' + $json.schluessel })`),
+    ...json(`JSON.stringify({ schluessel: ${schluessel}, url: ${E}.jiraSeite.replace(/\\/+$/, '') + '/browse/' + ${schluessel} })`),
     options: { ...ANTWORT, ...EINZELN },
   };
 }

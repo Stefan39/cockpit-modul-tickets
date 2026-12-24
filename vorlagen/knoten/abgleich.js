@@ -13,8 +13,9 @@ export function knoten() {
   const gelesen = seitenLesen($('Jira lesen').all().map((i) => i.json));
   const tickets = gelesen.issues.map((issue) => ausJira(issue, einstellungen));
   const lesbar = tickets.filter((t) => t !== null);
-  const fehler = gelesen.fehler ?? (lesbar.length < tickets.length ? 'unlesbares Ticket' : null);
+  const lesefehler = gelesen.fehler ?? (lesbar.length < tickets.length ? 'unlesbares Ticket' : null);
   const bestand = /** @type {BestandZeile[]} */ (/** @type {unknown} */ ($('Bestand lesen').all().map((i) => i.json).filter((z) => typeof z.id === 'string')));
-  const plan = abgleichPlanen({ gelesen: lesbar, vollstaendig: fehler === null, bestand, jetzt: new Date().toISOString() });
+  const plan = abgleichPlanen({ gelesen: lesbar, vollstaendig: lesefehler === null, bestand, jetzt: new Date().toISOString() });
+  const fehler = lesefehler ?? (plan.leer ? 'keine Treffer bei offenem Bestand' : null);
   return [{ json: { fehler, schreiben_base64: Buffer.from(JSON.stringify(plan), 'utf8').toString('base64') } }];
 }

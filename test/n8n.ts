@@ -24,6 +24,11 @@ export interface Umgebung {
   readonly lauf: string;
   /** Nach diesem Knoten bricht der Lauf ab, als stürzte n8n ab (seine Wirkung ist geschehen). */
   readonly absturzNach?: string;
+  /**
+   * Dieser Knoten scheitert als Ganzes (Verbindung weg, Zugang nicht ladbar). Mit `onError: continue…` reicht n8n dann die
+   * Eingabe-Items unverändert an Ausgang 0 weiter, sonst endet der Lauf.
+   */
+  readonly wirftGanz?: string | undefined;
 }
 
 interface Knoten {
@@ -160,19 +165,24 @@ export async function ausfuehren(workflow: Workflow, umgebung: Umgebung): Promis
     }
     if (typ === 'postgres') {
       const options = k.parameters.options as { queryReplacement?: string };
+      if (umgebung.wirftGanz === k.name) {
+        if (!k.onError?.startsWith('continue')) throw new Error(`Datenbank: ${k.name}`);
+        return [eingabe.map((item) => kind(item, k.name, item.json))];
+      }
       const ergebnis: Item[] = [];
       const fehler: Item[] = [];
       for (const item of eingabe) {
         const ersetzt = options.queryReplacement === undefined ? undefined : wert(options.queryReplacement, eingabe, item);
         try {
           const zeilen = await umgebung.sql(String(k.parameters.query), ersetzt === undefined ? [] : String(ersetzt).split(','));
-          ergebnis.push(...zeilen.map((zeile) => kind(item, k.name, zeile)));
+          // Wie n8n: eine Anweisung ohne Zeilen liefert `{ success: true }`.
+          ergebnis.push(...(zeilen.length === 0 ? [{ success: true }] : zeilen).map((zeile) => kind(item, k.name, zeile)));
         } catch (ursache) {
           if (k.onError !== 'continueErrorOutput') throw ursache;
           fehler.push(kind(item, k.name, { error: String(ursache) }));
         }
       }
-      return [ergebnis.length === 0 && fehler.length === 0 && k.alwaysOutputData === true ? [kind(erste, k.name, {})] : ergebnis, fehler];
+      return [ergebnis, fehler];
     }
     if (typ === 'httpRequest') {
       const ergebnis: Item[] = [];

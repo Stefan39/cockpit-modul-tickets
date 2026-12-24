@@ -4,6 +4,13 @@ Offenes Modul für das [Cockpit](https://github.com/Stefan39/cockpit): offene Ti
 mit Filtern nach Projekt, Status und Zuständigen, die Widgets „Meine offenen Tickets“ und „Tickets nach Status“ und die
 Fähigkeit „Ticket erzeugen“ für andere Module.
 
+## Ereignisse
+
+| Ereignis | Wann |
+| --- | --- |
+| `tickets.auftrag-gescheitert` | Jira hat das Ticket zu einem Auftrag abgelehnt (je Auftrag höchstens einmal am Tag) |
+| `tickets.abgleich-gestoert` | der Abgleich mit Jira war gestört (höchstens einmal am Tag) |
+
 ## Voraussetzungen
 
 - Cockpit **2.6.0** oder neuer

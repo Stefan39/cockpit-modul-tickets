@@ -13,6 +13,8 @@
 export const SCHONFRIST_MINUTEN = 30;
 /** So lange wird nach einem Versuch gewartet, bis angenommene Aufträge ohne Fund (erneut) angelegt werden. */
 export const WARTEZEIT_MINUTEN = 10;
+/** So viele Aufträge je Lauf, damit er sicher in die Zeitgrenze des Workflows passt; der Rest folgt im nächsten. */
+export const HOECHSTENS_AUFTRAEGE = 20;
 
 /** Antworten, bei denen Jira sicher nichts angelegt hat und eine Wiederholung allein nicht hilft. */
 export const ABLEHNUNGEN = [400, 403, 404, 422];
@@ -116,12 +118,15 @@ function seitenFehler(seite) {
   // Jira antwortet bei ungültigem Zugang mitunter als „nicht angemeldet“ mit 200 und leerer Liste.
   const anmeldung = String(objekt(seite.headers)['x-seraph-loginreason'] ?? '');
   if (/FAILED|DENIED/.test(anmeldung)) return 'nicht angemeldet';
-  return seite.statusCode === 200 && Array.isArray(objekt(seite.body).issues) ? null : `HTTP ${seite.statusCode}`;
+  const body = objekt(seite.body);
+  if (seite.statusCode !== 200 || !Array.isArray(body.issues)) return `HTTP ${seite.statusCode}`;
+  if (Array.isArray(body.warnings) && body.warnings.length > 0) return 'Warnung von Jira';
+  return body.isLast === false && !body.nextPageToken ? 'Antwort gekürzt' : null;
 }
 
 /**
- * Die Seiten einer Suche (je `{ statusCode, headers, body }`). Vollständig ist sie nur, wenn jede Seite gelesen wurde und
- * die letzte kein `nextPageToken` mehr nennt.
+ * Die Seiten einer Suche (je `{ statusCode, headers, body }`). Vollständig ist sie nur, wenn jede Seite ohne Warnung gelesen
+ * wurde, die letzte kein `nextPageToken` mehr nennt und keine sich ohne Token als nicht letzte (`isLast: false`) bezeichnet.
  * @param {unknown[]} seiten
  */
 export function seitenLesen(seiten) {
@@ -141,20 +146,34 @@ export function seitenLesen(seiten) {
 
 /**
  * Was zu schreiben ist. `erledigt` werden nur offene, nicht markierte Zeilen der Quelle `jira`, die ein vollständiger Lauf
- * nicht mehr geliefert hat und die älter als die Schonfrist sind.
+ * nicht mehr geliefert hat und die älter als die Schonfrist sind. Liefert die Suche gar nichts, obwohl solche Zeilen da sind,
+ * wird keine `erledigt` und `leer` gemeldet: eher ein entzogenes Recht oder ein falsches Projekt als echtes Aufräumen.
  * @param {{ gelesen: Ticket[], vollstaendig: boolean, bestand: BestandZeile[], jetzt: string }} eingabe
  */
 export function abgleichPlanen({ gelesen, vollstaendig, bestand, jetzt }) {
   const upserts = [...new Map(gelesen.map((t) => [t.id, t])).values()];
   const geliefert = new Set(upserts.map((t) => t.id));
   const grenze = Date.parse(jetzt) - SCHONFRIST_MINUTEN * 60_000;
-  const erledigt = !vollstaendig
+  const verschwunden = !vollstaendig
     ? []
     : bestand
         .filter((z) => z.quelle === 'jira' && z.geloescht_am === null && z.status_kategorie !== 'erledigt')
         .filter((z) => !geliefert.has(z.id) && Date.parse(z.erstellt_am) <= grenze)
         .map((z) => z.id);
-  return { upserts, erledigt };
+  const leer = upserts.length === 0 && verschwunden.length > 0;
+  return { upserts, erledigt: leer ? [] : verschwunden, leer };
+}
+
+/**
+ * Die Aufträge dieses Laufs: zuerst die nie bearbeiteten (in der Reihenfolge des Cockpits), dann die am längsten nicht
+ * bearbeiteten. So sperren dauerhaft abgelehnte keine neuen aus, und jeder kommt wieder dran.
+ * @template {{ id: string }} A
+ * @param {A[]} auftraege @param {Record<string, string>} bearbeitet Nummer → Zeitpunkt der letzten Bearbeitung
+ * @returns {A[]}
+ */
+export function auftraegeAuswaehlen(auftraege, bearbeitet) {
+  const wann = (/** @type {A} */ a) => bearbeitet[a.id] ?? '';
+  return [...auftraege].sort((a, b) => wann(a).localeCompare(wann(b))).slice(0, HOECHSTENS_AUFTRAEGE);
 }
 
 /**

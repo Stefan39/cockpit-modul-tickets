@@ -12,7 +12,7 @@ import type { SitzungLesen } from '@stefan39/cockpit/auth/zwei-faktor-tor';
 import { cliAusfuehren } from '@stefan39/cockpit/cli/befehle';
 import { buildApp } from '@stefan39/cockpit/server/app';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
-import { DEMO_DATEI, KERN_VORLAEUFIG, MANIFEST_DATEI, rolleAnlegen, ticket, ticketId, ticketsNeuEinspielen } from './hilfen.js';
+import { DEMO_DATEI, MANIFEST_DATEI, rolleAnlegen, ticket, ticketId, ticketsNeuEinspielen } from './hilfen.js';
 
 const MIT_FAKTOR: SitzungLesen = () => Promise.resolve({ sitzungVorhanden: true, zweiterFaktorAktiv: true });
 const KONTO = 'konto-tickets-test';
@@ -87,9 +87,6 @@ describe.skipIf(!testDatenbankUrl)('Modul „Tickets“ (echte Datenbank)', () =
 
   beforeEach(async () => {
     await ticketsNeuEinspielen(pool);
-    if (KERN_VORLAEUFIG) {
-      vi.stubEnv('COCKPIT_VERSION', '2.6.0');
-    }
   });
 
   afterEach(() => {

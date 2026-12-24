@@ -17,13 +17,7 @@ export const VIEW_DATEIEN = [
 ] as const;
 export const DEMO_DATEI = 'demo/tickets.sql';
 
-const PAKET = JSON.parse(readFileSync('package.json', 'utf8')) as { devDependencies: Record<string, string> };
 export const KERN_VERSION = (JSON.parse(readFileSync('node_modules/@stefan39/cockpit/package.json', 'utf8')) as { version: string }).version;
-/**
- * Solange `package.json` den Kern auf einen Commit statt auf einen Release-Tag festlegt, nennt sich dieser Stand noch
- * 2.5.0, obwohl er 2.6 enthält. Mit dem Tag (`#v2.6.0`) entfällt jede Sonderbehandlung von selbst.
- */
-export const KERN_VORLAEUFIG = !/#v\d/.test(PAKET.devDependencies['@stefan39/cockpit'] ?? '');
 
 /** Legt die Rolle an, falls sie fehlt (Cluster-weit, gleichzeitige Worker eingeschlossen). */
 export async function rolleAnlegen(pool: pg.Pool, name: 'cockpit' | 'tickets_agent'): Promise<void> {

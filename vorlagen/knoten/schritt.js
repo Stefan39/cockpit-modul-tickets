@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * n8n-Code-Knoten „Schritt“: je angenommenem Auftrag anlegen, melden oder warten, aus Label-Suche und Merker. Ein gemerkter
- * Schlüssel gilt vor der Suche.
+ * Schlüssel gilt vor der Suche. Ohne gelesenen Merker (`gelesen`, sonst hat n8n nur die Eingabe durchgereicht): warten.
  */
 import { auftragNachJira, auftragSchritt, seitenLesen } from '../tickets.js';
 
@@ -26,7 +26,7 @@ export function knoten() {
     const gemerkt = typeof merker.json.schluessel === 'string' ? merker.json.schluessel : undefined;
     const gefunden = gemerkt ?? ausSuche($('Label suchen').itemMatching(i).json);
     const wartetSeit = typeof merker.json.wartet_seit === 'string' ? merker.json.wartet_seit : null;
-    const schritt = auftragSchritt({ auftrag, gefunden, wartetSeit, jetzt: new Date().toISOString() });
+    const schritt = merker.json.gelesen === true ? auftragSchritt({ auftrag, gefunden, wartetSeit, jetzt: new Date().toISOString() }) : 'warten';
     const rumpf = auftragNachJira(auftrag, einstellungen);
     return {
       json: {

@@ -9,6 +9,7 @@
 --     (geschrieben VOR dem Aufruf). Erst wenn er eine Weile zurückliegt, wird (erneut) angelegt.
 --   * `schluessel`: das gefundene oder angelegte Ticket; die Rückmeldung braucht dann keine Suche mehr.
 --   * `gemeldet_am`: an welchem Tag die Ablehnung durch Jira zuletzt gemeldet wurde.
+--   * `bearbeitet_am`: wann ein Lauf den Auftrag zuletzt bearbeitet hat; danach wählt er bei vielen Aufträgen aus.
 BEGIN;
 
 DO $$
@@ -32,6 +33,7 @@ CREATE TABLE tickets.auftrag (
     wartet_seit timestamptz NOT NULL DEFAULT now(),
     schluessel  text,
     gemeldet_am date,
+    bearbeitet_am timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT auftrag_id_form CHECK (auftrag_id ~ '^[1-9][0-9]{0,15}$')
 );
 
