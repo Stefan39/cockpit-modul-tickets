@@ -44,7 +44,10 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(manifest.menue).toEqual([{ kennung: 'tickets', text: 'Tickets', pfad: '/module/tickets' }]);
     expect(manifest.bietet).toEqual([{ kennung: 'ticket', name: 'Ticket erzeugen' }]);
     expect(manifest.agenten.map((agent) => agent.kennung)).toEqual(['tickets-sync']);
-    expect(manifest.ereignisse.map((ereignis) => [ereignis.kennung, ereignis.schwere])).toEqual([['auftrag-gescheitert', 'stoerung']]);
+    expect(manifest.ereignisse.map((ereignis) => [ereignis.kennung, ereignis.schwere])).toEqual([
+      ['auftrag-gescheitert', 'stoerung'],
+      ['abgleich-gestoert', 'stoerung'],
+    ]);
   });
 
   it('zeigt eine Liste mit Detailseite, Filtern und ohne Eingriffe', () => {
@@ -53,7 +56,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(ansicht?.view).toBe('v_modul_tickets_ticket');
     expect(ansicht?.eingriffe).toEqual([]);
     expect(ansicht?.filter).toEqual(['projekt', 'ticket_status', 'zustaendig']);
-    expect(ansicht?.fach).toEqual({ schema: 'tickets', mindestens: 1 });
+    expect(ansicht?.fach).toEqual({ schema: 'tickets', mindestens: 2 });
     expect(ansicht?.rollen).toEqual(['betriebs_admin', 'betrieb_mitarbeiter']);
     expect(ansicht?.agent).toBe('tickets-sync');
     expect(ansicht?.statuswoerter).toEqual({ rot: 'Überfällig', gelb: 'In Arbeit', gruen: 'Offen' });
@@ -66,6 +69,11 @@ describe('Manifest cockpit-modul.yaml', () => {
       ['meine', 'Meine offenen Tickets', '2x1', { view: 'v_modul_tickets_widget_meine', konto: 'konto_email', verweis: 'ticket_id' }],
       ['status', 'Tickets nach Status', '1x1', { view: 'v_modul_tickets_widget_status' }],
     ]);
+  });
+
+  it('liefert die n8n-Vorlage beim Agenten mit', () => {
+    expect(geprueft().agenten[0]?.vorlagen).toEqual(['vorlagen/tickets-sync.n8n.json']);
+    expect(existsSync('vorlagen/tickets-sync.n8n.json')).toBe(true);
   });
 
   it('die Views zu Ansicht und Widgets liegen im Paket', () => {

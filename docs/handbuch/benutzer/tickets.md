@@ -30,5 +30,6 @@ Jira (öffnet in einem neuen Tab). Beschreibung und Kommentare speichert das Coc
 
 ## Wer was sieht
 
-Liste und Widgets sehen Betriebs-Admins und Mitarbeiter. Alle, die das Modul sehen, sehen alle Tickets; „Meine“ ist eine
+Liste und Widgets sehen Betriebs-Admins und Mitarbeiter und die Betreuung, wenn der Betriebs-Admin das Modul freigegeben
+hat. Alle, die das Modul sehen, sehen alle Tickets; „Meine“ ist eine
 Auswahl, keine Zugriffssperre.

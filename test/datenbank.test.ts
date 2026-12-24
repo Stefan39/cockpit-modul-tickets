@@ -121,15 +121,20 @@ describe.skipIf(!testDatenbankUrl)('Modul „Tickets“ (echte Datenbank)', () =
       expect(ergebnis.fehler).toContain('tickets._migration fehlt');
     });
 
-    it('bucht die Fachmigration 0001 und lässt sie nicht doppelt laufen', async () => {
+    it('bucht die Fachmigrationen 0001 und 0002 und lässt sie nicht doppelt laufen', async () => {
       const gebucht = await pool.query<{ version: number; herkunft: string }>('SELECT version, herkunft FROM tickets._migration');
-      expect(gebucht.rows).toEqual([{ version: 1, herkunft: 'test:tickets/0001_ticket.sql' }]);
-      const client = await pool.connect();
-      try {
-        await expect(client.query(readFileSync('sql/tickets/0001_ticket.sql', 'utf8'))).rejects.toThrow(/schon eingespielt/);
-      } finally {
-        await client.query('ROLLBACK');
-        client.release();
+      expect(gebucht.rows).toEqual([
+        { version: 1, herkunft: 'test:tickets/0001_ticket.sql' },
+        { version: 2, herkunft: 'test:tickets/0002_abgleich.sql' },
+      ]);
+      for (const datei of ['0001_ticket', '0002_abgleich']) {
+        const client = await pool.connect();
+        try {
+          await expect(client.query(readFileSync(`sql/tickets/${datei}.sql`, 'utf8'))).rejects.toThrow(/schon eingespielt/);
+        } finally {
+          await client.query('ROLLBACK');
+          client.release();
+        }
       }
     });
   });
@@ -312,6 +317,32 @@ describe.skipIf(!testDatenbankUrl)('Modul „Tickets“ (echte Datenbank)', () =
     });
   });
 
+  describe('Seiten des Kerns: Widget und Filter', () => {
+    beforeEach(async () => {
+      expect((await einspielen()).code).toBe(0);
+    });
+
+    it('„Meine offenen Tickets“ steht im Widget nach Fälligkeit', async () => {
+      await ticket(pool, 'A-1', { titel: 'Ohne Fälligkeit' });
+      await ticket(pool, 'A-2', { titel: 'Später fällig', faellig: 9 });
+      await ticket(pool, 'A-3', { titel: 'Längst überfällig', faellig: -9 });
+      await ticket(pool, 'A-4', { titel: 'Bald fällig', faellig: 1 });
+      const { html } = await seite('/widget/tickets.meine');
+      expect([...html.matchAll(/href="\/module\/tickets\/(jira-a-\d)"/g)].map((treffer) => treffer[1])).toEqual(['jira-a-3', 'jira-a-4', 'jira-a-2', 'jira-a-1']);
+    });
+
+    it('filtert nach Jira-Status und nach „ohne Wert“ bei Zuständig', async () => {
+      await ticket(pool, 'A-1', { titel: 'Im Review bei Erika', status: 'Im Review' });
+      await ticket(pool, 'A-2', { titel: 'Offen ohne jemanden', name: null, email: null });
+      const nachStatus = await seite('/module/tickets?f_ticket_status=Im%20Review');
+      expect(nachStatus.html).toContain('Im Review bei Erika');
+      expect(nachStatus.html).not.toContain('Offen ohne jemanden');
+      const niemand = await seite('/module/tickets?f_zustaendig=-');
+      expect(niemand.html).toContain('Offen ohne jemanden');
+      expect(niemand.html).not.toContain('Im Review bei Erika');
+    });
+  });
+
   describe('Rechte und Löschsperre', () => {
     async function alsRolle(rolle: string, pruefen: (client: pg.PoolClient) => Promise<void>): Promise<void> {
       const client = await pool.connect();
@@ -331,7 +362,7 @@ describe.skipIf(!testDatenbankUrl)('Modul „Tickets“ (echte Datenbank)', () =
         expect(await zeilen(client)).toHaveLength(1);
         expect(await meine(client)).toHaveLength(1);
         expect((await client.query('SELECT wert FROM cockpit.v_modul_tickets_widget_status')).rowCount).toBe(1);
-        expect((await client.query('SELECT version FROM tickets._migration')).rowCount).toBe(1);
+        expect((await client.query('SELECT version FROM tickets._migration')).rowCount).toBe(2);
         await expect(client.query("UPDATE tickets.ticket SET titel = 'x'")).rejects.toThrow(/permission denied/);
       });
     });
@@ -343,7 +374,12 @@ describe.skipIf(!testDatenbankUrl)('Modul „Tickets“ (echte Datenbank)', () =
 
     it('die Agentenrolle aus dem Handbuch schreibt nur tickets und löscht nicht', async () => {
       const handbuch = readFileSync('docs/handbuch/betreuer/tickets.md', 'utf8');
-      const grants = handbuch.split('\n').filter((zeile) => /^GRANT .* TO tickets_agent;$/.test(zeile));
+      const grants = handbuch.split('\n').filter((zeile) => zeile.startsWith('GRANT ') && zeile.includes('tickets_agent'));
+      expect(grants).toEqual([
+        'GRANT USAGE ON SCHEMA tickets TO tickets_agent;',
+        'GRANT SELECT, INSERT, UPDATE ON tickets.ticket, tickets.sperre, tickets.auftrag TO tickets_agent;',
+        'GRANT SELECT ON tickets._migration TO tickets_agent;',
+      ]);
       await rolleAnlegen(pool, 'tickets_agent');
       for (const grant of grants) {
         await pool.query(grant);
@@ -354,9 +390,11 @@ describe.skipIf(!testDatenbankUrl)('Modul „Tickets“ (echte Datenbank)', () =
         await client.query("INSERT INTO tickets.ticket (id, quelle, schluessel, titel, status) VALUES ('jira-a-2', 'jira', 'A-2', 'x', 'Zu erledigen')");
         await expect(client.query('DELETE FROM tickets.ticket')).rejects.toThrow(/permission denied/);
       });
-      await alsRolle('tickets_agent', async (client) => {
-        await expect(client.query('SELECT id FROM cockpit."user"')).rejects.toThrow(/permission denied/);
-      });
+      for (const sql of ['SELECT id FROM cockpit."user"', 'UPDATE cockpit.auftrag SET angenommen_am = now()', 'CREATE TABLE cockpit.fremd (x int)', 'CREATE TABLE tickets.fremd (x int)']) {
+        await alsRolle('tickets_agent', async (client) => {
+          await expect(client.query(sql)).rejects.toThrow(/permission denied/);
+        });
+      }
     });
 
     it('Tickets und Buchführung werden nie gelöscht, nur markiert', async () => {

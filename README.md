@@ -8,7 +8,7 @@ Fähigkeit „Ticket erzeugen“ für andere Module.
 
 - Cockpit **2.6.0** oder neuer
 - Jira Cloud (Links führen nur auf `atlassian.net`)
-- ein Agent `tickets-sync`, der Jira in das Fachschema `tickets` abgleicht; die n8n-Vorlage folgt
+- n8n für den Agenten `tickets-sync` (Vorlage in `vorlagen/`)
 
 Einrichten: siehe [`docs/handbuch/betreuer/tickets.md`](docs/handbuch/betreuer/tickets.md).
 
@@ -19,11 +19,12 @@ Einrichten: siehe [`docs/handbuch/betreuer/tickets.md`](docs/handbuch/betreuer/t
 | `cockpit-modul.yaml` | Modul-Manifest: Menü, Widgets, Agent, Ereignis, Fähigkeit, die Seite (`ansicht`) |
 | `sql/tickets/` | Fachmigrationen des Schemas `tickets` |
 | `sql/cockpit/` | Modul-View und Widget-Views |
+| `vorlagen/` | n8n-Vorlage `tickets-sync`, ihre Logik und SQL |
 | `demo/tickets.sql` | erfundene Tickets für eine Demo-Instanz |
 | `docs/handbuch/benutzer/tickets.md` | Liste, Filter, Widgets |
 | `docs/handbuch/admin/tickets.md` | Sichtbarkeit, Meldungen, Widgets |
 | `docs/handbuch/betreuer/tickets.md` | Einrichten, Agentenrolle, Entwicklung |
-| `test/` | Manifest, Views, Einspielen und Rechte |
+| `test/` | Manifest, Views, Einspielen, Rechte und der ganze Abgleich |
 
 ## Entwicklung
 
@@ -33,6 +34,7 @@ TEST_DATABASE_URL=postgres://postgres:dev@localhost:5432/tickets_modul_test npm 
 npm run typecheck
 npm run lint
 npm run secretscan
+npm run vorlage   # nach Änderungen an vorlagen/ oder scripts/vorlage-bauen.mjs
 ```
 
 Die Datenbank-Tests brauchen PostgreSQL 16 (etwa den Dev-Stack des Kerns, `docker/compose.dev.yaml`); ohne

@@ -44,9 +44,13 @@ agenten:
   - kennung: tickets-sync
     name: Tickets-Abgleich
     zweck: Liest Tickets aus Jira in das Fachschema tickets und legt Tickets für Aufträge anderer Module an.
+    vorlagen: [vorlagen/tickets-sync.n8n.json]
 ereignisse:
   - kennung: auftrag-gescheitert
     name: Ticket zu einem Auftrag nicht angelegt
+    schwere: stoerung
+  - kennung: abgleich-gestoert
+    name: Abgleich mit Jira gestört
     schwere: stoerung
 bietet:
   - kennung: ticket
@@ -71,6 +75,6 @@ ansicht:
   filter: [projekt, ticket_status, zustaendig]
   rollen: [betriebs_admin, betrieb_mitarbeiter]
   eingriffe: []
-  fach: { schema: tickets, mindestens: 1 }
+  fach: { schema: tickets, mindestens: 2 }
   agent: tickets-sync
   statuswoerter: { rot: "Überfällig", gelb: "In Arbeit", gruen: "Offen" }

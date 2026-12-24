@@ -26,6 +26,8 @@
   },
   "include": [
     "test",
+    "vorlagen",
+    "scripts",
     "vitest.config.ts",
     "eslint.config.js"
   ],

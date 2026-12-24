@@ -12,7 +12,8 @@ Tickets, auch die anderer. Welche Projekte abgeglichen werden, legt fest, wer de
 
 | Ereignis | Schwere | Bedeutung |
 | --- | --- | --- |
-| Ticket zu einem Auftrag nicht angelegt | Störung | Ein anderes Modul hat ein Ticket beauftragt, Jira hat es abgelehnt. Der Auftrag bleibt „In Arbeit“. |
+| Ticket zu einem Auftrag nicht angelegt | Störung | Ein anderes Modul hat ein Ticket beauftragt, Jira hat es abgelehnt. Der Auftrag bleibt „In Arbeit“; der Agent versucht es weiter, bis die Ursache behoben ist. Gemeldet je Auftrag höchstens einmal am Tag. |
+| Abgleich mit Jira gestört | Störung | Jira oder das Cockpit hat nicht wie erwartet geantwortet. Die Liste zeigt den letzten Stand; nichts wird als erledigt markiert. Höchstens einmal am Tag. |
 
 ## Ticket erzeugen
 

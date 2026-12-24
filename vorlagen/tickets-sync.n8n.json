@@ -1,0 +1,1749 @@
+{
+  "name": "Tickets-Abgleich (tickets-sync)",
+  "nodes": [
+    {
+      "name": "Notiz",
+      "id": "tickets-sync-01",
+      "position": [
+        -220,
+        -600
+      ],
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "parameters": {
+        "content": "## Tickets-Abgleich (tickets-sync)\n\nLiest offene Jira-Tickets in das Cockpit-Modul „Tickets“ und legt für Aufträge aus dem Cockpit je ein Ticket an, alle 5 Minuten.\n\n**Vor dem Aktivieren:**\n1. Knoten „Einstellungen“ ausfüllen (Cloud-ID, Adresse der Jira-Seite, Projekte, Cockpit, Instanz).\n2. Zugänge anlegen und an JEDEM HTTP- und Postgres-Knoten prüfen: `Jira (tickets-sync)`, `Cockpit tickets-sync`, `Cockpit DB tickets-sync`.\n\nEinrichten und Störungen: `docs/handbuch/betreuer/tickets.md` im Modul-Repo.\n\nDie Logik steht in den Code-Knoten und wird mit `npm run vorlage` aus dem Modul-Repo erzeugt — dort ändern, nicht hier.",
+        "width": 620,
+        "height": 380
+      }
+    },
+    {
+      "name": "Alle 5 Minuten",
+      "id": "tickets-sync-02",
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Einstellungen",
+      "id": "tickets-sync-03",
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cloudId",
+              "name": "cloudId",
+              "value": "<cloud-id>",
+              "type": "string"
+            },
+            {
+              "id": "jiraSeite",
+              "name": "jiraSeite",
+              "value": "https://beispiel.invalid.atlassian.net",
+              "type": "string"
+            },
+            {
+              "id": "leseProjekte",
+              "name": "leseProjekte",
+              "value": "DEMO",
+              "type": "string"
+            },
+            {
+              "id": "zielProjekt",
+              "name": "zielProjekt",
+              "value": "DEMO",
+              "type": "string"
+            },
+            {
+              "id": "vorgangstyp",
+              "name": "vorgangstyp",
+              "value": "Task",
+              "type": "string"
+            },
+            {
+              "id": "cockpitUrl",
+              "name": "cockpitUrl",
+              "value": "https://cockpit.example",
+              "type": "string"
+            },
+            {
+              "id": "instanz",
+              "name": "instanz",
+              "value": "<instanz>",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Suche vorbereiten",
+      "id": "tickets-sync-04",
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// Erzeugt von scripts/vorlage-bauen.mjs (npm run vorlage) aus vorlagen/tickets.js und vorlagen/knoten/suche.js. Nicht hier ändern.\n\n/**\n * Die Logik der n8n-Vorlage `tickets-sync` (COPI-260): reine Funktionen ohne Netz, Datenbank und Uhr. Sie werden von\n * `npm run vorlage` in die Code-Knoten eingebettet; Texte aus Jira und dem Cockpit sind Daten und bleiben Text.\n */\n\n/** @typedef {{ cloudId: string, jiraSeite: string, leseProjekte: string, zielProjekt: string, vorgangstyp: string, cockpitUrl: string, instanz: string }} Einstellungen */\n/** @typedef {{ id: string, quelle: 'jira', schluessel: string, titel: string, projekt: string | null, typ: string | null, status: string, status_kategorie: 'offen' | 'in_arbeit' | 'erledigt', prioritaet: string | null, zustaendig_name: string | null, zustaendig_email: string | null, faellig_am: string | null, url: string, erstellt_am: string | null, aktualisiert_am: string | null }} Ticket */\n/** @typedef {{ id: string, quelle: string, status_kategorie: string, geloescht_am: string | null, erstellt_am: string }} BestandZeile */\n/** @typedef {{ id: string, von_modul: string, vorgang_id: string, faehigkeit: string, inhalt: { titel: string, beschreibung: string | null }, angenommen: boolean }} Auftrag */\n\n/** Ein so junges Ticket wird nicht `erledigt`, auch wenn die Suche es (noch) nicht liefert. */\nconst SCHONFRIST_MINUTEN = 30;\n/** So lange wird nach einem Versuch gewartet, bis angenommene Aufträge ohne Fund (erneut) angelegt werden. */\nconst WARTEZEIT_MINUTEN = 10;\n\n/** Antworten, bei denen Jira sicher nichts angelegt hat und eine Wiederholung allein nicht hilft. */\nconst ABLEHNUNGEN = [400, 403, 404, 422];\n\n/** @param {unknown} wert @returns {Record<string, unknown>} */\nfunction objekt(wert) {\n  return typeof wert === 'object' && wert !== null ? /** @type {Record<string, unknown>} */ (wert) : {};\n}\n\n/** Ohne Steuerzeichen (Zeilenumbruch und Tabulator werden Leerzeichen). @param {string} text */\nfunction einzeilig(text) {\n  // eslint-disable-next-line no-control-regex\n  return text.replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').trim();\n}\n\n/** Höchstens `zeichen` Zeichen, ohne ein Zeichen zu zerteilen. @param {string} text @param {number} zeichen */\nfunction kuerzen(text, zeichen) {\n  return [...text].slice(0, zeichen).join('');\n}\n\n/** Text oder `null`, nie ein leerer Text. @param {unknown} wert */\nfunction wertOderNull(wert) {\n  return typeof wert === 'string' ? einzeilig(wert) || null : null;\n}\n\n/** @param {unknown} wert */\nfunction zeitpunkt(wert) {\n  const zeit = typeof wert === 'string' ? Date.parse(wert) : Number.NaN;\n  return Number.isNaN(zeit) ? null : new Date(zeit).toISOString();\n}\n\n/** @param {string} text Ein Wert in Anführungszeichen für JQL. */\nfunction jqlText(text) {\n  return `\"${text.replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"')}\"`;\n}\n\n/**\n * Die Leseprojekte aus den Einstellungen (durch Komma getrennt), das Zielprojekt immer dabei: sonst gälte jedes\n * angelegte Ticket nach der Schonfrist als erledigt.\n * @param {string} leseProjekte @param {string} zielProjekt\n */\nfunction projekteAus(leseProjekte, zielProjekt) {\n  return [...new Set([...leseProjekte.split(','), zielProjekt].map((p) => p.trim()).filter(Boolean))];\n}\n\n/** @param {{ projekte: string[], seit?: string }} eingabe */\nfunction jqlBauen({ projekte, seit }) {\n  if (projekte.length === 0) throw new Error('Kein Projekt in den Einstellungen');\n  const bedingungen = [`project in (${projekte.map(jqlText).join(', ')})`, 'statusCategory != Done'];\n  if (seit !== undefined) bedingungen.push(`updated >= \"${new Date(seit).toISOString().slice(0, 16).replace('T', ' ')}\"`);\n  return `${bedingungen.join(' AND ')} ORDER BY created ASC`;\n}\n\n/** @param {string} label */\nfunction labelJql(label) {\n  return `labels = ${jqlText(label)} ORDER BY created ASC`;\n}\n\n/**\n * Ein Issue der Suche als Zeile von `tickets.ticket`; `null`, wenn Schlüssel oder Status fehlen.\n * @param {unknown} issue @param {Pick<Einstellungen, 'jiraSeite'>} einstellungen\n * @returns {Ticket | null}\n */\nfunction ausJira(issue, einstellungen) {\n  const roh = objekt(issue);\n  const felder = objekt(roh.fields);\n  const status = objekt(felder.status);\n  const statusName = wertOderNull(status.name);\n  const schluessel = typeof roh.key === 'string' ? roh.key : '';\n  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(schluessel) || statusName === null) return null;\n  const kategorie = objekt(status.statusCategory).key;\n  const zustaendig = objekt(felder.assignee);\n  const faellig = typeof felder.duedate === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(felder.duedate) ? felder.duedate : null;\n  return {\n    id: `jira-${schluessel.toLowerCase()}`,\n    quelle: 'jira',\n    schluessel,\n    titel: kuerzen(wertOderNull(felder.summary) ?? '(ohne Titel)', 500),\n    projekt: wertOderNull(objekt(felder.project).name),\n    typ: wertOderNull(objekt(felder.issuetype).name),\n    status: statusName,\n    status_kategorie: kategorie === 'done' ? 'erledigt' : kategorie === 'indeterminate' ? 'in_arbeit' : 'offen',\n    prioritaet: wertOderNull(objekt(felder.priority).name),\n    zustaendig_name: wertOderNull(zustaendig.displayName),\n    zustaendig_email: wertOderNull(zustaendig.emailAddress),\n    faellig_am: faellig,\n    url: ticketUrl(einstellungen.jiraSeite, schluessel),\n    erstellt_am: zeitpunkt(felder.created),\n    aktualisiert_am: zeitpunkt(felder.updated),\n  };\n}\n\n/** @param {string} jiraSeite @param {string} schluessel */\nfunction ticketUrl(jiraSeite, schluessel) {\n  return `${jiraSeite.replace(/\\/+$/, '')}/browse/${schluessel}`;\n}\n\n/** Warum eine Seite der Suche nicht zählt, sonst `null`. @param {Record<string, unknown>} seite */\nfunction seitenFehler(seite) {\n  if (typeof seite.statusCode !== 'number') return 'keine Antwort';\n  // Jira antwortet bei ungültigem Zugang mitunter als „nicht angemeldet“ mit 200 und leerer Liste.\n  const anmeldung = String(objekt(seite.headers)['x-seraph-loginreason'] ?? '');\n  if (/FAILED|DENIED/.test(anmeldung)) return 'nicht angemeldet';\n  return seite.statusCode === 200 && Array.isArray(objekt(seite.body).issues) ? null : `HTTP ${seite.statusCode}`;\n}\n\n/**\n * Die Seiten einer Suche (je `{ statusCode, headers, body }`). Vollständig ist sie nur, wenn jede Seite gelesen wurde und\n * die letzte kein `nextPageToken` mehr nennt.\n * @param {unknown[]} seiten\n */\nfunction seitenLesen(seiten) {\n  /** @type {unknown[]} */\n  const issues = [];\n  /** @type {string | null} */\n  let fehler = seiten.length === 0 ? 'keine Antwort' : null;\n  for (const roh of seiten) {\n    const seite = objekt(roh);\n    fehler ??= seitenFehler(seite);\n    const gelesen = objekt(seite.body).issues;\n    if (seite.statusCode === 200 && Array.isArray(gelesen)) issues.push(...gelesen);\n  }\n  if (fehler === null && objekt(objekt(seiten.at(-1)).body).nextPageToken) fehler = 'nicht alle Seiten gelesen';\n  return { issues, vollstaendig: fehler === null, fehler };\n}\n\n/**\n * Was zu schreiben ist. `erledigt` werden nur offene, nicht markierte Zeilen der Quelle `jira`, die ein vollständiger Lauf\n * nicht mehr geliefert hat und die älter als die Schonfrist sind.\n * @param {{ gelesen: Ticket[], vollstaendig: boolean, bestand: BestandZeile[], jetzt: string }} eingabe\n */\nfunction abgleichPlanen({ gelesen, vollstaendig, bestand, jetzt }) {\n  const upserts = [...new Map(gelesen.map((t) => [t.id, t])).values()];\n  const geliefert = new Set(upserts.map((t) => t.id));\n  const grenze = Date.parse(jetzt) - SCHONFRIST_MINUTEN * 60_000;\n  const erledigt = !vollstaendig\n    ? []\n    : bestand\n        .filter((z) => z.quelle === 'jira' && z.geloescht_am === null && z.status_kategorie !== 'erledigt')\n        .filter((z) => !geliefert.has(z.id) && Date.parse(z.erstellt_am) <= grenze)\n        .map((z) => z.id);\n  return { upserts, erledigt };\n}\n\n/**\n * Das Label, an dem das Ticket eines Auftrags wiedergefunden wird.\n * @param {string} instanz Kurzname der Cockpit-Instanz @param {string} id Nummer des Auftrags\n */\nfunction auftragLabel(instanz, id) {\n  const name = instanz.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 100);\n  if (name === '') throw new Error('Einstellung instanz fehlt');\n  return `cockpit-${name}-auftrag-${id}`;\n}\n\n/** Reiner Text als Atlassian-Dokumentformat: Leerzeilen trennen Absätze. @param {string} text */\nfunction absaetze(text) {\n  const sauber = text.replace(/\\r\\n?/g, '\\n')\n    // eslint-disable-next-line no-control-regex\n    .replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f]/g, '');\n  return sauber\n    .split(/\\n[ \\t]*\\n/)\n    .map((absatz) => absatz.replace(/^\\n+|\\s+$/g, ''))\n    .filter(Boolean)\n    .map((absatz) => ({\n      type: 'paragraph',\n      content: absatz.split('\\n').flatMap((zeile, i) => [\n        ...(i === 0 ? [] : [{ type: 'hardBreak' }]),\n        ...(zeile === '' ? [] : [{ type: 'text', text: zeile }]),\n      ]),\n    }));\n}\n\n/**\n * Der Rumpf für `POST /issue`: festes Zielprojekt und Typ, niemand zugewiesen (kein `assignee`), ein Label.\n * @param {Auftrag} auftrag @param {Einstellungen} einstellungen\n */\nfunction auftragNachJira(auftrag, einstellungen) {\n  const herkunft = auftrag.von_modul === 'wissen' ? `Idee ${auftrag.vorgang_id}` : `${auftrag.von_modul} ${auftrag.vorgang_id}`;\n  return {\n    fields: {\n      project: { key: einstellungen.zielProjekt },\n      issuetype: { name: einstellungen.vorgangstyp },\n      summary: kuerzen(einzeilig(auftrag.inhalt.titel) || '(ohne Titel)', 255),\n      labels: [auftragLabel(einstellungen.instanz, auftrag.id)],\n      description: {\n        type: 'doc',\n        version: 1,\n        content: [...absaetze(auftrag.inhalt.beschreibung ?? ''), ...absaetze(`Aus dem Cockpit, ${herkunft}`)],\n      },\n    },\n  };\n}\n\n/**\n * Was mit einem angenommenen Auftrag zu tun ist. `gefunden`: Schlüssel des Tickets, `null` = Jira kennt keines,\n * `undefined` = Suche gescheitert. `auftrag.angenommen` ist der Stand VOR diesem Lauf.\n * @param {{ auftrag: Pick<Auftrag, 'angenommen'>, gefunden: string | null | undefined, wartetSeit: string | null, jetzt: string }} eingabe\n * @returns {'anlegen' | 'melden' | 'warten'}\n */\nfunction auftragSchritt({ auftrag, gefunden, wartetSeit, jetzt }) {\n  if (typeof gefunden === 'string') return 'melden';\n  if (gefunden === undefined) return 'warten';\n  if (wartetSeit === null) return auftrag.angenommen ? 'warten' : 'anlegen';\n  return Date.parse(jetzt) - Date.parse(wartetSeit) >= WARTEZEIT_MINUTEN * 60_000 ? 'anlegen' : 'warten';\n}\n\n/** @param {unknown} status */\nfunction istAblehnung(status) {\n  return ABLEHNUNGEN.includes(Number(status));\n}\n\n/**\n * n8n-Code-Knoten „Suche vorbereiten“: die JQL der offenen Tickets aus den Einstellungen. Läuft vor der Sperre und bricht ab,\n * solange noch ein Platzhalter `<…>` in den Einstellungen steht.\n */\n\nfunction knoten() {\n  const e = $('Einstellungen').first().json;\n  const offen = Object.keys(e).filter((name) => /[<>]/.test(String(e[name])));\n  if (offen.length > 0) throw new Error(`Einstellungen ausfüllen: ${offen.join(', ')}`);\n  return [{ json: { jql: jqlBauen({ projekte: projekteAus(String(e.leseProjekte), String(e.zielProjekt)) }) } }];\n}\n\nreturn knoten();\n"
+      }
+    },
+    {
+      "name": "Sperre nehmen",
+      "id": "tickets-sync-05",
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Sperre nehmen“: nimmt die Frist für diesen Lauf, wenn keiner läuft (oder ein abgestürzter abgelaufen ist).\n-- Länger als `executionTimeout` des Workflows, damit kein laufender Lauf sie verliert. Liefert immer eine Zeile.\nWITH genommen AS (\n    INSERT INTO tickets.sperre AS s (name, inhaber, bis)\n    VALUES ('tickets-sync', $1, now() + interval '15 minutes')\n    ON CONFLICT (name) DO UPDATE SET inhaber = EXCLUDED.inhaber, bis = EXCLUDED.bis WHERE s.bis <= now()\n    RETURNING 1\n)\nSELECT EXISTS (SELECT 1 FROM genommen) AS frei;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $execution.id }}"
+        }
+      }
+    },
+    {
+      "name": "Sperre frei?",
+      "id": "tickets-sync-06",
+      "position": [
+        880,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.frei === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Jira lesen",
+      "id": "tickets-sync-07",
+      "position": [
+        1100,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Jira (tickets-sync)"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "url": "={{ 'https://api.atlassian.com/ex/jira/' + $('Einstellungen').first().json.cloudId + '/rest/api/3/search/jql' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "jql",
+              "value": "={{ $('Suche vorbereiten').first().json.jql }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "100"
+            },
+            {
+              "name": "fields",
+              "value": "summary,project,issuetype,status,priority,assignee,duedate,created,updated"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "nextPageToken",
+                    "value": "={{ $response.body.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.statusCode !== 200 || !$response.body.nextPageToken }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Bestand lesen",
+      "id": "tickets-sync-08",
+      "position": [
+        1320,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Bestand lesen“: was `abgleichPlanen` über die vorhandenen Zeilen wissen muss.\nSELECT id,\n       quelle,\n       status_kategorie,\n       to_char(geloescht_am AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS geloescht_am,\n       to_char(erstellt_am AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS erstellt_am\n  FROM tickets.ticket\n WHERE quelle = 'jira';\n",
+        "options": {
+          "queryBatching": "independently"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "name": "Abgleich",
+      "id": "tickets-sync-09",
+      "position": [
+        1540,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// Erzeugt von scripts/vorlage-bauen.mjs (npm run vorlage) aus vorlagen/tickets.js und vorlagen/knoten/abgleich.js. Nicht hier ändern.\n\n/**\n * Die Logik der n8n-Vorlage `tickets-sync` (COPI-260): reine Funktionen ohne Netz, Datenbank und Uhr. Sie werden von\n * `npm run vorlage` in die Code-Knoten eingebettet; Texte aus Jira und dem Cockpit sind Daten und bleiben Text.\n */\n\n/** @typedef {{ cloudId: string, jiraSeite: string, leseProjekte: string, zielProjekt: string, vorgangstyp: string, cockpitUrl: string, instanz: string }} Einstellungen */\n/** @typedef {{ id: string, quelle: 'jira', schluessel: string, titel: string, projekt: string | null, typ: string | null, status: string, status_kategorie: 'offen' | 'in_arbeit' | 'erledigt', prioritaet: string | null, zustaendig_name: string | null, zustaendig_email: string | null, faellig_am: string | null, url: string, erstellt_am: string | null, aktualisiert_am: string | null }} Ticket */\n/** @typedef {{ id: string, quelle: string, status_kategorie: string, geloescht_am: string | null, erstellt_am: string }} BestandZeile */\n/** @typedef {{ id: string, von_modul: string, vorgang_id: string, faehigkeit: string, inhalt: { titel: string, beschreibung: string | null }, angenommen: boolean }} Auftrag */\n\n/** Ein so junges Ticket wird nicht `erledigt`, auch wenn die Suche es (noch) nicht liefert. */\nconst SCHONFRIST_MINUTEN = 30;\n/** So lange wird nach einem Versuch gewartet, bis angenommene Aufträge ohne Fund (erneut) angelegt werden. */\nconst WARTEZEIT_MINUTEN = 10;\n\n/** Antworten, bei denen Jira sicher nichts angelegt hat und eine Wiederholung allein nicht hilft. */\nconst ABLEHNUNGEN = [400, 403, 404, 422];\n\n/** @param {unknown} wert @returns {Record<string, unknown>} */\nfunction objekt(wert) {\n  return typeof wert === 'object' && wert !== null ? /** @type {Record<string, unknown>} */ (wert) : {};\n}\n\n/** Ohne Steuerzeichen (Zeilenumbruch und Tabulator werden Leerzeichen). @param {string} text */\nfunction einzeilig(text) {\n  // eslint-disable-next-line no-control-regex\n  return text.replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').trim();\n}\n\n/** Höchstens `zeichen` Zeichen, ohne ein Zeichen zu zerteilen. @param {string} text @param {number} zeichen */\nfunction kuerzen(text, zeichen) {\n  return [...text].slice(0, zeichen).join('');\n}\n\n/** Text oder `null`, nie ein leerer Text. @param {unknown} wert */\nfunction wertOderNull(wert) {\n  return typeof wert === 'string' ? einzeilig(wert) || null : null;\n}\n\n/** @param {unknown} wert */\nfunction zeitpunkt(wert) {\n  const zeit = typeof wert === 'string' ? Date.parse(wert) : Number.NaN;\n  return Number.isNaN(zeit) ? null : new Date(zeit).toISOString();\n}\n\n/** @param {string} text Ein Wert in Anführungszeichen für JQL. */\nfunction jqlText(text) {\n  return `\"${text.replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"')}\"`;\n}\n\n/**\n * Die Leseprojekte aus den Einstellungen (durch Komma getrennt), das Zielprojekt immer dabei: sonst gälte jedes\n * angelegte Ticket nach der Schonfrist als erledigt.\n * @param {string} leseProjekte @param {string} zielProjekt\n */\nfunction projekteAus(leseProjekte, zielProjekt) {\n  return [...new Set([...leseProjekte.split(','), zielProjekt].map((p) => p.trim()).filter(Boolean))];\n}\n\n/** @param {{ projekte: string[], seit?: string }} eingabe */\nfunction jqlBauen({ projekte, seit }) {\n  if (projekte.length === 0) throw new Error('Kein Projekt in den Einstellungen');\n  const bedingungen = [`project in (${projekte.map(jqlText).join(', ')})`, 'statusCategory != Done'];\n  if (seit !== undefined) bedingungen.push(`updated >= \"${new Date(seit).toISOString().slice(0, 16).replace('T', ' ')}\"`);\n  return `${bedingungen.join(' AND ')} ORDER BY created ASC`;\n}\n\n/** @param {string} label */\nfunction labelJql(label) {\n  return `labels = ${jqlText(label)} ORDER BY created ASC`;\n}\n\n/**\n * Ein Issue der Suche als Zeile von `tickets.ticket`; `null`, wenn Schlüssel oder Status fehlen.\n * @param {unknown} issue @param {Pick<Einstellungen, 'jiraSeite'>} einstellungen\n * @returns {Ticket | null}\n */\nfunction ausJira(issue, einstellungen) {\n  const roh = objekt(issue);\n  const felder = objekt(roh.fields);\n  const status = objekt(felder.status);\n  const statusName = wertOderNull(status.name);\n  const schluessel = typeof roh.key === 'string' ? roh.key : '';\n  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(schluessel) || statusName === null) return null;\n  const kategorie = objekt(status.statusCategory).key;\n  const zustaendig = objekt(felder.assignee);\n  const faellig = typeof felder.duedate === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(felder.duedate) ? felder.duedate : null;\n  return {\n    id: `jira-${schluessel.toLowerCase()}`,\n    quelle: 'jira',\n    schluessel,\n    titel: kuerzen(wertOderNull(felder.summary) ?? '(ohne Titel)', 500),\n    projekt: wertOderNull(objekt(felder.project).name),\n    typ: wertOderNull(objekt(felder.issuetype).name),\n    status: statusName,\n    status_kategorie: kategorie === 'done' ? 'erledigt' : kategorie === 'indeterminate' ? 'in_arbeit' : 'offen',\n    prioritaet: wertOderNull(objekt(felder.priority).name),\n    zustaendig_name: wertOderNull(zustaendig.displayName),\n    zustaendig_email: wertOderNull(zustaendig.emailAddress),\n    faellig_am: faellig,\n    url: ticketUrl(einstellungen.jiraSeite, schluessel),\n    erstellt_am: zeitpunkt(felder.created),\n    aktualisiert_am: zeitpunkt(felder.updated),\n  };\n}\n\n/** @param {string} jiraSeite @param {string} schluessel */\nfunction ticketUrl(jiraSeite, schluessel) {\n  return `${jiraSeite.replace(/\\/+$/, '')}/browse/${schluessel}`;\n}\n\n/** Warum eine Seite der Suche nicht zählt, sonst `null`. @param {Record<string, unknown>} seite */\nfunction seitenFehler(seite) {\n  if (typeof seite.statusCode !== 'number') return 'keine Antwort';\n  // Jira antwortet bei ungültigem Zugang mitunter als „nicht angemeldet“ mit 200 und leerer Liste.\n  const anmeldung = String(objekt(seite.headers)['x-seraph-loginreason'] ?? '');\n  if (/FAILED|DENIED/.test(anmeldung)) return 'nicht angemeldet';\n  return seite.statusCode === 200 && Array.isArray(objekt(seite.body).issues) ? null : `HTTP ${seite.statusCode}`;\n}\n\n/**\n * Die Seiten einer Suche (je `{ statusCode, headers, body }`). Vollständig ist sie nur, wenn jede Seite gelesen wurde und\n * die letzte kein `nextPageToken` mehr nennt.\n * @param {unknown[]} seiten\n */\nfunction seitenLesen(seiten) {\n  /** @type {unknown[]} */\n  const issues = [];\n  /** @type {string | null} */\n  let fehler = seiten.length === 0 ? 'keine Antwort' : null;\n  for (const roh of seiten) {\n    const seite = objekt(roh);\n    fehler ??= seitenFehler(seite);\n    const gelesen = objekt(seite.body).issues;\n    if (seite.statusCode === 200 && Array.isArray(gelesen)) issues.push(...gelesen);\n  }\n  if (fehler === null && objekt(objekt(seiten.at(-1)).body).nextPageToken) fehler = 'nicht alle Seiten gelesen';\n  return { issues, vollstaendig: fehler === null, fehler };\n}\n\n/**\n * Was zu schreiben ist. `erledigt` werden nur offene, nicht markierte Zeilen der Quelle `jira`, die ein vollständiger Lauf\n * nicht mehr geliefert hat und die älter als die Schonfrist sind.\n * @param {{ gelesen: Ticket[], vollstaendig: boolean, bestand: BestandZeile[], jetzt: string }} eingabe\n */\nfunction abgleichPlanen({ gelesen, vollstaendig, bestand, jetzt }) {\n  const upserts = [...new Map(gelesen.map((t) => [t.id, t])).values()];\n  const geliefert = new Set(upserts.map((t) => t.id));\n  const grenze = Date.parse(jetzt) - SCHONFRIST_MINUTEN * 60_000;\n  const erledigt = !vollstaendig\n    ? []\n    : bestand\n        .filter((z) => z.quelle === 'jira' && z.geloescht_am === null && z.status_kategorie !== 'erledigt')\n        .filter((z) => !geliefert.has(z.id) && Date.parse(z.erstellt_am) <= grenze)\n        .map((z) => z.id);\n  return { upserts, erledigt };\n}\n\n/**\n * Das Label, an dem das Ticket eines Auftrags wiedergefunden wird.\n * @param {string} instanz Kurzname der Cockpit-Instanz @param {string} id Nummer des Auftrags\n */\nfunction auftragLabel(instanz, id) {\n  const name = instanz.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 100);\n  if (name === '') throw new Error('Einstellung instanz fehlt');\n  return `cockpit-${name}-auftrag-${id}`;\n}\n\n/** Reiner Text als Atlassian-Dokumentformat: Leerzeilen trennen Absätze. @param {string} text */\nfunction absaetze(text) {\n  const sauber = text.replace(/\\r\\n?/g, '\\n')\n    // eslint-disable-next-line no-control-regex\n    .replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f]/g, '');\n  return sauber\n    .split(/\\n[ \\t]*\\n/)\n    .map((absatz) => absatz.replace(/^\\n+|\\s+$/g, ''))\n    .filter(Boolean)\n    .map((absatz) => ({\n      type: 'paragraph',\n      content: absatz.split('\\n').flatMap((zeile, i) => [\n        ...(i === 0 ? [] : [{ type: 'hardBreak' }]),\n        ...(zeile === '' ? [] : [{ type: 'text', text: zeile }]),\n      ]),\n    }));\n}\n\n/**\n * Der Rumpf für `POST /issue`: festes Zielprojekt und Typ, niemand zugewiesen (kein `assignee`), ein Label.\n * @param {Auftrag} auftrag @param {Einstellungen} einstellungen\n */\nfunction auftragNachJira(auftrag, einstellungen) {\n  const herkunft = auftrag.von_modul === 'wissen' ? `Idee ${auftrag.vorgang_id}` : `${auftrag.von_modul} ${auftrag.vorgang_id}`;\n  return {\n    fields: {\n      project: { key: einstellungen.zielProjekt },\n      issuetype: { name: einstellungen.vorgangstyp },\n      summary: kuerzen(einzeilig(auftrag.inhalt.titel) || '(ohne Titel)', 255),\n      labels: [auftragLabel(einstellungen.instanz, auftrag.id)],\n      description: {\n        type: 'doc',\n        version: 1,\n        content: [...absaetze(auftrag.inhalt.beschreibung ?? ''), ...absaetze(`Aus dem Cockpit, ${herkunft}`)],\n      },\n    },\n  };\n}\n\n/**\n * Was mit einem angenommenen Auftrag zu tun ist. `gefunden`: Schlüssel des Tickets, `null` = Jira kennt keines,\n * `undefined` = Suche gescheitert. `auftrag.angenommen` ist der Stand VOR diesem Lauf.\n * @param {{ auftrag: Pick<Auftrag, 'angenommen'>, gefunden: string | null | undefined, wartetSeit: string | null, jetzt: string }} eingabe\n * @returns {'anlegen' | 'melden' | 'warten'}\n */\nfunction auftragSchritt({ auftrag, gefunden, wartetSeit, jetzt }) {\n  if (typeof gefunden === 'string') return 'melden';\n  if (gefunden === undefined) return 'warten';\n  if (wartetSeit === null) return auftrag.angenommen ? 'warten' : 'anlegen';\n  return Date.parse(jetzt) - Date.parse(wartetSeit) >= WARTEZEIT_MINUTEN * 60_000 ? 'anlegen' : 'warten';\n}\n\n/** @param {unknown} status */\nfunction istAblehnung(status) {\n  return ABLEHNUNGEN.includes(Number(status));\n}\n\n/**\n * n8n-Code-Knoten „Abgleich“: aus den Seiten der Suche und dem Bestand wird, was zu schreiben ist. Fehlt eine Seite oder ist\n * ein Ticket unlesbar, wird nichts `erledigt`.\n */\n\n/** @typedef {import('../tickets.js').BestandZeile} BestandZeile */\n/** @typedef {import('../tickets.js').Einstellungen} Einstellungen */\n\nfunction knoten() {\n  const einstellungen = /** @type {Einstellungen} */ (/** @type {unknown} */ ($('Einstellungen').first().json));\n  const gelesen = seitenLesen($('Jira lesen').all().map((i) => i.json));\n  const tickets = gelesen.issues.map((issue) => ausJira(issue, einstellungen));\n  const lesbar = tickets.filter((t) => t !== null);\n  const fehler = gelesen.fehler ?? (lesbar.length < tickets.length ? 'unlesbares Ticket' : null);\n  const bestand = /** @type {BestandZeile[]} */ (/** @type {unknown} */ ($('Bestand lesen').all().map((i) => i.json).filter((z) => typeof z.id === 'string')));\n  const plan = abgleichPlanen({ gelesen: lesbar, vollstaendig: fehler === null, bestand, jetzt: new Date().toISOString() });\n  return [{ json: { fehler, schreiben_base64: Buffer.from(JSON.stringify(plan), 'utf8').toString('base64') } }];\n}\n\nreturn knoten();\n"
+      }
+    },
+    {
+      "name": "Tickets schreiben",
+      "id": "tickets-sync-10",
+      "position": [
+        1760,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Tickets schreiben“: der Plan aus `abgleichPlanen` als Base64-JSON `{upserts, erledigt}` in einer Anweisung.\n-- Die Löschmarke (`geloescht_am`) setzen nur Menschen; sie bleibt. Nie DELETE.\nWITH eingabe AS (\n    SELECT convert_from(decode($1, 'base64'), 'UTF8')::jsonb AS j\n), geschrieben AS (\n    INSERT INTO tickets.ticket AS t\n           (id, quelle, schluessel, titel, projekt, typ, status, status_kategorie, prioritaet, zustaendig_name,\n            zustaendig_email, faellig_am, url, erstellt_am, aktualisiert_am)\n    SELECT u.id, u.quelle, u.schluessel, u.titel, u.projekt, u.typ, u.status, u.status_kategorie, u.prioritaet,\n           u.zustaendig_name, u.zustaendig_email, u.faellig_am, u.url,\n           coalesce(u.erstellt_am, now()), coalesce(u.aktualisiert_am, now())\n      FROM eingabe, jsonb_to_recordset(eingabe.j -> 'upserts') AS u (\n           id text, quelle text, schluessel text, titel text, projekt text, typ text, status text, status_kategorie text,\n           prioritaet text, zustaendig_name text, zustaendig_email text, faellig_am date, url text,\n           erstellt_am timestamptz, aktualisiert_am timestamptz)\n    ON CONFLICT (id) DO UPDATE\n       SET titel = EXCLUDED.titel,\n           projekt = EXCLUDED.projekt,\n           typ = EXCLUDED.typ,\n           status = EXCLUDED.status,\n           status_kategorie = EXCLUDED.status_kategorie,\n           prioritaet = EXCLUDED.prioritaet,\n           zustaendig_name = EXCLUDED.zustaendig_name,\n           zustaendig_email = EXCLUDED.zustaendig_email,\n           faellig_am = EXCLUDED.faellig_am,\n           url = EXCLUDED.url,\n           erstellt_am = EXCLUDED.erstellt_am,\n           aktualisiert_am = EXCLUDED.aktualisiert_am,\n           abgeglichen_am = now()\n    RETURNING 1\n), erledigt AS (\n    UPDATE tickets.ticket\n       SET status_kategorie = 'erledigt', aktualisiert_am = now(), abgeglichen_am = now()\n     WHERE quelle = 'jira' AND geloescht_am IS NULL AND status_kategorie <> 'erledigt'\n       AND id IN (SELECT jsonb_array_elements_text(eingabe.j -> 'erledigt') FROM eingabe)\n    RETURNING 1\n)\nSELECT (SELECT count(*) FROM geschrieben)::int AS geschrieben, (SELECT count(*) FROM erledigt)::int AS erledigt;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $json.schreiben_base64 }}"
+        }
+      }
+    },
+    {
+      "name": "Aufträge holen",
+      "id": "tickets-sync-11",
+      "position": [
+        1980,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cockpit tickets-sync"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "={{ $('Einstellungen').first().json.cockpitUrl + '/intern/vorgaenge/auftraege?an=tickets' }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "name": "Aufträge",
+      "id": "tickets-sync-12",
+      "position": [
+        2200,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// Erzeugt von scripts/vorlage-bauen.mjs (npm run vorlage) aus vorlagen/tickets.js und vorlagen/knoten/auftraege.js. Nicht hier ändern.\n\n/**\n * Die Logik der n8n-Vorlage `tickets-sync` (COPI-260): reine Funktionen ohne Netz, Datenbank und Uhr. Sie werden von\n * `npm run vorlage` in die Code-Knoten eingebettet; Texte aus Jira und dem Cockpit sind Daten und bleiben Text.\n */\n\n/** @typedef {{ cloudId: string, jiraSeite: string, leseProjekte: string, zielProjekt: string, vorgangstyp: string, cockpitUrl: string, instanz: string }} Einstellungen */\n/** @typedef {{ id: string, quelle: 'jira', schluessel: string, titel: string, projekt: string | null, typ: string | null, status: string, status_kategorie: 'offen' | 'in_arbeit' | 'erledigt', prioritaet: string | null, zustaendig_name: string | null, zustaendig_email: string | null, faellig_am: string | null, url: string, erstellt_am: string | null, aktualisiert_am: string | null }} Ticket */\n/** @typedef {{ id: string, quelle: string, status_kategorie: string, geloescht_am: string | null, erstellt_am: string }} BestandZeile */\n/** @typedef {{ id: string, von_modul: string, vorgang_id: string, faehigkeit: string, inhalt: { titel: string, beschreibung: string | null }, angenommen: boolean }} Auftrag */\n\n/** Ein so junges Ticket wird nicht `erledigt`, auch wenn die Suche es (noch) nicht liefert. */\nconst SCHONFRIST_MINUTEN = 30;\n/** So lange wird nach einem Versuch gewartet, bis angenommene Aufträge ohne Fund (erneut) angelegt werden. */\nconst WARTEZEIT_MINUTEN = 10;\n\n/** Antworten, bei denen Jira sicher nichts angelegt hat und eine Wiederholung allein nicht hilft. */\nconst ABLEHNUNGEN = [400, 403, 404, 422];\n\n/** @param {unknown} wert @returns {Record<string, unknown>} */\nfunction objekt(wert) {\n  return typeof wert === 'object' && wert !== null ? /** @type {Record<string, unknown>} */ (wert) : {};\n}\n\n/** Ohne Steuerzeichen (Zeilenumbruch und Tabulator werden Leerzeichen). @param {string} text */\nfunction einzeilig(text) {\n  // eslint-disable-next-line no-control-regex\n  return text.replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').trim();\n}\n\n/** Höchstens `zeichen` Zeichen, ohne ein Zeichen zu zerteilen. @param {string} text @param {number} zeichen */\nfunction kuerzen(text, zeichen) {\n  return [...text].slice(0, zeichen).join('');\n}\n\n/** Text oder `null`, nie ein leerer Text. @param {unknown} wert */\nfunction wertOderNull(wert) {\n  return typeof wert === 'string' ? einzeilig(wert) || null : null;\n}\n\n/** @param {unknown} wert */\nfunction zeitpunkt(wert) {\n  const zeit = typeof wert === 'string' ? Date.parse(wert) : Number.NaN;\n  return Number.isNaN(zeit) ? null : new Date(zeit).toISOString();\n}\n\n/** @param {string} text Ein Wert in Anführungszeichen für JQL. */\nfunction jqlText(text) {\n  return `\"${text.replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"')}\"`;\n}\n\n/**\n * Die Leseprojekte aus den Einstellungen (durch Komma getrennt), das Zielprojekt immer dabei: sonst gälte jedes\n * angelegte Ticket nach der Schonfrist als erledigt.\n * @param {string} leseProjekte @param {string} zielProjekt\n */\nfunction projekteAus(leseProjekte, zielProjekt) {\n  return [...new Set([...leseProjekte.split(','), zielProjekt].map((p) => p.trim()).filter(Boolean))];\n}\n\n/** @param {{ projekte: string[], seit?: string }} eingabe */\nfunction jqlBauen({ projekte, seit }) {\n  if (projekte.length === 0) throw new Error('Kein Projekt in den Einstellungen');\n  const bedingungen = [`project in (${projekte.map(jqlText).join(', ')})`, 'statusCategory != Done'];\n  if (seit !== undefined) bedingungen.push(`updated >= \"${new Date(seit).toISOString().slice(0, 16).replace('T', ' ')}\"`);\n  return `${bedingungen.join(' AND ')} ORDER BY created ASC`;\n}\n\n/** @param {string} label */\nfunction labelJql(label) {\n  return `labels = ${jqlText(label)} ORDER BY created ASC`;\n}\n\n/**\n * Ein Issue der Suche als Zeile von `tickets.ticket`; `null`, wenn Schlüssel oder Status fehlen.\n * @param {unknown} issue @param {Pick<Einstellungen, 'jiraSeite'>} einstellungen\n * @returns {Ticket | null}\n */\nfunction ausJira(issue, einstellungen) {\n  const roh = objekt(issue);\n  const felder = objekt(roh.fields);\n  const status = objekt(felder.status);\n  const statusName = wertOderNull(status.name);\n  const schluessel = typeof roh.key === 'string' ? roh.key : '';\n  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(schluessel) || statusName === null) return null;\n  const kategorie = objekt(status.statusCategory).key;\n  const zustaendig = objekt(felder.assignee);\n  const faellig = typeof felder.duedate === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(felder.duedate) ? felder.duedate : null;\n  return {\n    id: `jira-${schluessel.toLowerCase()}`,\n    quelle: 'jira',\n    schluessel,\n    titel: kuerzen(wertOderNull(felder.summary) ?? '(ohne Titel)', 500),\n    projekt: wertOderNull(objekt(felder.project).name),\n    typ: wertOderNull(objekt(felder.issuetype).name),\n    status: statusName,\n    status_kategorie: kategorie === 'done' ? 'erledigt' : kategorie === 'indeterminate' ? 'in_arbeit' : 'offen',\n    prioritaet: wertOderNull(objekt(felder.priority).name),\n    zustaendig_name: wertOderNull(zustaendig.displayName),\n    zustaendig_email: wertOderNull(zustaendig.emailAddress),\n    faellig_am: faellig,\n    url: ticketUrl(einstellungen.jiraSeite, schluessel),\n    erstellt_am: zeitpunkt(felder.created),\n    aktualisiert_am: zeitpunkt(felder.updated),\n  };\n}\n\n/** @param {string} jiraSeite @param {string} schluessel */\nfunction ticketUrl(jiraSeite, schluessel) {\n  return `${jiraSeite.replace(/\\/+$/, '')}/browse/${schluessel}`;\n}\n\n/** Warum eine Seite der Suche nicht zählt, sonst `null`. @param {Record<string, unknown>} seite */\nfunction seitenFehler(seite) {\n  if (typeof seite.statusCode !== 'number') return 'keine Antwort';\n  // Jira antwortet bei ungültigem Zugang mitunter als „nicht angemeldet“ mit 200 und leerer Liste.\n  const anmeldung = String(objekt(seite.headers)['x-seraph-loginreason'] ?? '');\n  if (/FAILED|DENIED/.test(anmeldung)) return 'nicht angemeldet';\n  return seite.statusCode === 200 && Array.isArray(objekt(seite.body).issues) ? null : `HTTP ${seite.statusCode}`;\n}\n\n/**\n * Die Seiten einer Suche (je `{ statusCode, headers, body }`). Vollständig ist sie nur, wenn jede Seite gelesen wurde und\n * die letzte kein `nextPageToken` mehr nennt.\n * @param {unknown[]} seiten\n */\nfunction seitenLesen(seiten) {\n  /** @type {unknown[]} */\n  const issues = [];\n  /** @type {string | null} */\n  let fehler = seiten.length === 0 ? 'keine Antwort' : null;\n  for (const roh of seiten) {\n    const seite = objekt(roh);\n    fehler ??= seitenFehler(seite);\n    const gelesen = objekt(seite.body).issues;\n    if (seite.statusCode === 200 && Array.isArray(gelesen)) issues.push(...gelesen);\n  }\n  if (fehler === null && objekt(objekt(seiten.at(-1)).body).nextPageToken) fehler = 'nicht alle Seiten gelesen';\n  return { issues, vollstaendig: fehler === null, fehler };\n}\n\n/**\n * Was zu schreiben ist. `erledigt` werden nur offene, nicht markierte Zeilen der Quelle `jira`, die ein vollständiger Lauf\n * nicht mehr geliefert hat und die älter als die Schonfrist sind.\n * @param {{ gelesen: Ticket[], vollstaendig: boolean, bestand: BestandZeile[], jetzt: string }} eingabe\n */\nfunction abgleichPlanen({ gelesen, vollstaendig, bestand, jetzt }) {\n  const upserts = [...new Map(gelesen.map((t) => [t.id, t])).values()];\n  const geliefert = new Set(upserts.map((t) => t.id));\n  const grenze = Date.parse(jetzt) - SCHONFRIST_MINUTEN * 60_000;\n  const erledigt = !vollstaendig\n    ? []\n    : bestand\n        .filter((z) => z.quelle === 'jira' && z.geloescht_am === null && z.status_kategorie !== 'erledigt')\n        .filter((z) => !geliefert.has(z.id) && Date.parse(z.erstellt_am) <= grenze)\n        .map((z) => z.id);\n  return { upserts, erledigt };\n}\n\n/**\n * Das Label, an dem das Ticket eines Auftrags wiedergefunden wird.\n * @param {string} instanz Kurzname der Cockpit-Instanz @param {string} id Nummer des Auftrags\n */\nfunction auftragLabel(instanz, id) {\n  const name = instanz.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 100);\n  if (name === '') throw new Error('Einstellung instanz fehlt');\n  return `cockpit-${name}-auftrag-${id}`;\n}\n\n/** Reiner Text als Atlassian-Dokumentformat: Leerzeilen trennen Absätze. @param {string} text */\nfunction absaetze(text) {\n  const sauber = text.replace(/\\r\\n?/g, '\\n')\n    // eslint-disable-next-line no-control-regex\n    .replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f]/g, '');\n  return sauber\n    .split(/\\n[ \\t]*\\n/)\n    .map((absatz) => absatz.replace(/^\\n+|\\s+$/g, ''))\n    .filter(Boolean)\n    .map((absatz) => ({\n      type: 'paragraph',\n      content: absatz.split('\\n').flatMap((zeile, i) => [\n        ...(i === 0 ? [] : [{ type: 'hardBreak' }]),\n        ...(zeile === '' ? [] : [{ type: 'text', text: zeile }]),\n      ]),\n    }));\n}\n\n/**\n * Der Rumpf für `POST /issue`: festes Zielprojekt und Typ, niemand zugewiesen (kein `assignee`), ein Label.\n * @param {Auftrag} auftrag @param {Einstellungen} einstellungen\n */\nfunction auftragNachJira(auftrag, einstellungen) {\n  const herkunft = auftrag.von_modul === 'wissen' ? `Idee ${auftrag.vorgang_id}` : `${auftrag.von_modul} ${auftrag.vorgang_id}`;\n  return {\n    fields: {\n      project: { key: einstellungen.zielProjekt },\n      issuetype: { name: einstellungen.vorgangstyp },\n      summary: kuerzen(einzeilig(auftrag.inhalt.titel) || '(ohne Titel)', 255),\n      labels: [auftragLabel(einstellungen.instanz, auftrag.id)],\n      description: {\n        type: 'doc',\n        version: 1,\n        content: [...absaetze(auftrag.inhalt.beschreibung ?? ''), ...absaetze(`Aus dem Cockpit, ${herkunft}`)],\n      },\n    },\n  };\n}\n\n/**\n * Was mit einem angenommenen Auftrag zu tun ist. `gefunden`: Schlüssel des Tickets, `null` = Jira kennt keines,\n * `undefined` = Suche gescheitert. `auftrag.angenommen` ist der Stand VOR diesem Lauf.\n * @param {{ auftrag: Pick<Auftrag, 'angenommen'>, gefunden: string | null | undefined, wartetSeit: string | null, jetzt: string }} eingabe\n * @returns {'anlegen' | 'melden' | 'warten'}\n */\nfunction auftragSchritt({ auftrag, gefunden, wartetSeit, jetzt }) {\n  if (typeof gefunden === 'string') return 'melden';\n  if (gefunden === undefined) return 'warten';\n  if (wartetSeit === null) return auftrag.angenommen ? 'warten' : 'anlegen';\n  return Date.parse(jetzt) - Date.parse(wartetSeit) >= WARTEZEIT_MINUTEN * 60_000 ? 'anlegen' : 'warten';\n}\n\n/** @param {unknown} status */\nfunction istAblehnung(status) {\n  return ABLEHNUNGEN.includes(Number(status));\n}\n\n/** n8n-Code-Knoten „Aufträge“: ein Item je Auftrag „Ticket erzeugen“, mit Label und Suche. Ohne Aufträge endet der Zweig. */\n\n/** @typedef {import('../tickets.js').Auftrag} Auftrag */\n\nfunction knoten() {\n  const instanz = String($('Einstellungen').first().json.instanz);\n  const antwort = $('Aufträge holen').first().json;\n  const body = /** @type {{ auftraege?: Auftrag[] }} */ (antwort.body ?? {});\n  const auftraege = antwort.statusCode === 200 ? (body.auftraege ?? []) : [];\n  return auftraege\n    .filter((a) => a.faehigkeit === 'ticket')\n    .map((a) => ({ json: { ...a, jql: labelJql(auftragLabel(instanz, a.id)) } }));\n}\n\nreturn knoten();\n"
+      }
+    },
+    {
+      "name": "Annehmen",
+      "id": "tickets-sync-13",
+      "position": [
+        2420,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cockpit tickets-sync"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "POST",
+        "url": "={{ $('Einstellungen').first().json.cockpitUrl + '/intern/vorgaenge/auftraege/' + $json.id + '/angenommen?modul=tickets' }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Angenommen?",
+      "id": "tickets-sync-14",
+      "position": [
+        2640,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.statusCode === 200 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Label suchen",
+      "id": "tickets-sync-15",
+      "position": [
+        2860,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Jira (tickets-sync)"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "url": "={{ 'https://api.atlassian.com/ex/jira/' + $('Einstellungen').first().json.cloudId + '/rest/api/3/search/jql' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "jql",
+              "value": "={{ $('Aufträge').item.json.jql }}"
+            },
+            {
+              "name": "maxResults",
+              "value": "2"
+            },
+            {
+              "name": "fields",
+              "value": "summary"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Merker lesen",
+      "id": "tickets-sync-16",
+      "position": [
+        3080,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Merker lesen“: was der Agent zu diesem Auftrag schon weiß. Immer genau eine Zeile.\nSELECT m.schluessel,\n       to_char(m.wartet_seit AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS wartet_seit\n  FROM (SELECT 1) AS eine\n  LEFT JOIN tickets.auftrag m ON m.auftrag_id = $1;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $('Aufträge').item.json.id }}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "name": "Schritt",
+      "id": "tickets-sync-17",
+      "position": [
+        3300,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// Erzeugt von scripts/vorlage-bauen.mjs (npm run vorlage) aus vorlagen/tickets.js und vorlagen/knoten/schritt.js. Nicht hier ändern.\n\n/**\n * Die Logik der n8n-Vorlage `tickets-sync` (COPI-260): reine Funktionen ohne Netz, Datenbank und Uhr. Sie werden von\n * `npm run vorlage` in die Code-Knoten eingebettet; Texte aus Jira und dem Cockpit sind Daten und bleiben Text.\n */\n\n/** @typedef {{ cloudId: string, jiraSeite: string, leseProjekte: string, zielProjekt: string, vorgangstyp: string, cockpitUrl: string, instanz: string }} Einstellungen */\n/** @typedef {{ id: string, quelle: 'jira', schluessel: string, titel: string, projekt: string | null, typ: string | null, status: string, status_kategorie: 'offen' | 'in_arbeit' | 'erledigt', prioritaet: string | null, zustaendig_name: string | null, zustaendig_email: string | null, faellig_am: string | null, url: string, erstellt_am: string | null, aktualisiert_am: string | null }} Ticket */\n/** @typedef {{ id: string, quelle: string, status_kategorie: string, geloescht_am: string | null, erstellt_am: string }} BestandZeile */\n/** @typedef {{ id: string, von_modul: string, vorgang_id: string, faehigkeit: string, inhalt: { titel: string, beschreibung: string | null }, angenommen: boolean }} Auftrag */\n\n/** Ein so junges Ticket wird nicht `erledigt`, auch wenn die Suche es (noch) nicht liefert. */\nconst SCHONFRIST_MINUTEN = 30;\n/** So lange wird nach einem Versuch gewartet, bis angenommene Aufträge ohne Fund (erneut) angelegt werden. */\nconst WARTEZEIT_MINUTEN = 10;\n\n/** Antworten, bei denen Jira sicher nichts angelegt hat und eine Wiederholung allein nicht hilft. */\nconst ABLEHNUNGEN = [400, 403, 404, 422];\n\n/** @param {unknown} wert @returns {Record<string, unknown>} */\nfunction objekt(wert) {\n  return typeof wert === 'object' && wert !== null ? /** @type {Record<string, unknown>} */ (wert) : {};\n}\n\n/** Ohne Steuerzeichen (Zeilenumbruch und Tabulator werden Leerzeichen). @param {string} text */\nfunction einzeilig(text) {\n  // eslint-disable-next-line no-control-regex\n  return text.replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').trim();\n}\n\n/** Höchstens `zeichen` Zeichen, ohne ein Zeichen zu zerteilen. @param {string} text @param {number} zeichen */\nfunction kuerzen(text, zeichen) {\n  return [...text].slice(0, zeichen).join('');\n}\n\n/** Text oder `null`, nie ein leerer Text. @param {unknown} wert */\nfunction wertOderNull(wert) {\n  return typeof wert === 'string' ? einzeilig(wert) || null : null;\n}\n\n/** @param {unknown} wert */\nfunction zeitpunkt(wert) {\n  const zeit = typeof wert === 'string' ? Date.parse(wert) : Number.NaN;\n  return Number.isNaN(zeit) ? null : new Date(zeit).toISOString();\n}\n\n/** @param {string} text Ein Wert in Anführungszeichen für JQL. */\nfunction jqlText(text) {\n  return `\"${text.replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"')}\"`;\n}\n\n/**\n * Die Leseprojekte aus den Einstellungen (durch Komma getrennt), das Zielprojekt immer dabei: sonst gälte jedes\n * angelegte Ticket nach der Schonfrist als erledigt.\n * @param {string} leseProjekte @param {string} zielProjekt\n */\nfunction projekteAus(leseProjekte, zielProjekt) {\n  return [...new Set([...leseProjekte.split(','), zielProjekt].map((p) => p.trim()).filter(Boolean))];\n}\n\n/** @param {{ projekte: string[], seit?: string }} eingabe */\nfunction jqlBauen({ projekte, seit }) {\n  if (projekte.length === 0) throw new Error('Kein Projekt in den Einstellungen');\n  const bedingungen = [`project in (${projekte.map(jqlText).join(', ')})`, 'statusCategory != Done'];\n  if (seit !== undefined) bedingungen.push(`updated >= \"${new Date(seit).toISOString().slice(0, 16).replace('T', ' ')}\"`);\n  return `${bedingungen.join(' AND ')} ORDER BY created ASC`;\n}\n\n/** @param {string} label */\nfunction labelJql(label) {\n  return `labels = ${jqlText(label)} ORDER BY created ASC`;\n}\n\n/**\n * Ein Issue der Suche als Zeile von `tickets.ticket`; `null`, wenn Schlüssel oder Status fehlen.\n * @param {unknown} issue @param {Pick<Einstellungen, 'jiraSeite'>} einstellungen\n * @returns {Ticket | null}\n */\nfunction ausJira(issue, einstellungen) {\n  const roh = objekt(issue);\n  const felder = objekt(roh.fields);\n  const status = objekt(felder.status);\n  const statusName = wertOderNull(status.name);\n  const schluessel = typeof roh.key === 'string' ? roh.key : '';\n  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(schluessel) || statusName === null) return null;\n  const kategorie = objekt(status.statusCategory).key;\n  const zustaendig = objekt(felder.assignee);\n  const faellig = typeof felder.duedate === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(felder.duedate) ? felder.duedate : null;\n  return {\n    id: `jira-${schluessel.toLowerCase()}`,\n    quelle: 'jira',\n    schluessel,\n    titel: kuerzen(wertOderNull(felder.summary) ?? '(ohne Titel)', 500),\n    projekt: wertOderNull(objekt(felder.project).name),\n    typ: wertOderNull(objekt(felder.issuetype).name),\n    status: statusName,\n    status_kategorie: kategorie === 'done' ? 'erledigt' : kategorie === 'indeterminate' ? 'in_arbeit' : 'offen',\n    prioritaet: wertOderNull(objekt(felder.priority).name),\n    zustaendig_name: wertOderNull(zustaendig.displayName),\n    zustaendig_email: wertOderNull(zustaendig.emailAddress),\n    faellig_am: faellig,\n    url: ticketUrl(einstellungen.jiraSeite, schluessel),\n    erstellt_am: zeitpunkt(felder.created),\n    aktualisiert_am: zeitpunkt(felder.updated),\n  };\n}\n\n/** @param {string} jiraSeite @param {string} schluessel */\nfunction ticketUrl(jiraSeite, schluessel) {\n  return `${jiraSeite.replace(/\\/+$/, '')}/browse/${schluessel}`;\n}\n\n/** Warum eine Seite der Suche nicht zählt, sonst `null`. @param {Record<string, unknown>} seite */\nfunction seitenFehler(seite) {\n  if (typeof seite.statusCode !== 'number') return 'keine Antwort';\n  // Jira antwortet bei ungültigem Zugang mitunter als „nicht angemeldet“ mit 200 und leerer Liste.\n  const anmeldung = String(objekt(seite.headers)['x-seraph-loginreason'] ?? '');\n  if (/FAILED|DENIED/.test(anmeldung)) return 'nicht angemeldet';\n  return seite.statusCode === 200 && Array.isArray(objekt(seite.body).issues) ? null : `HTTP ${seite.statusCode}`;\n}\n\n/**\n * Die Seiten einer Suche (je `{ statusCode, headers, body }`). Vollständig ist sie nur, wenn jede Seite gelesen wurde und\n * die letzte kein `nextPageToken` mehr nennt.\n * @param {unknown[]} seiten\n */\nfunction seitenLesen(seiten) {\n  /** @type {unknown[]} */\n  const issues = [];\n  /** @type {string | null} */\n  let fehler = seiten.length === 0 ? 'keine Antwort' : null;\n  for (const roh of seiten) {\n    const seite = objekt(roh);\n    fehler ??= seitenFehler(seite);\n    const gelesen = objekt(seite.body).issues;\n    if (seite.statusCode === 200 && Array.isArray(gelesen)) issues.push(...gelesen);\n  }\n  if (fehler === null && objekt(objekt(seiten.at(-1)).body).nextPageToken) fehler = 'nicht alle Seiten gelesen';\n  return { issues, vollstaendig: fehler === null, fehler };\n}\n\n/**\n * Was zu schreiben ist. `erledigt` werden nur offene, nicht markierte Zeilen der Quelle `jira`, die ein vollständiger Lauf\n * nicht mehr geliefert hat und die älter als die Schonfrist sind.\n * @param {{ gelesen: Ticket[], vollstaendig: boolean, bestand: BestandZeile[], jetzt: string }} eingabe\n */\nfunction abgleichPlanen({ gelesen, vollstaendig, bestand, jetzt }) {\n  const upserts = [...new Map(gelesen.map((t) => [t.id, t])).values()];\n  const geliefert = new Set(upserts.map((t) => t.id));\n  const grenze = Date.parse(jetzt) - SCHONFRIST_MINUTEN * 60_000;\n  const erledigt = !vollstaendig\n    ? []\n    : bestand\n        .filter((z) => z.quelle === 'jira' && z.geloescht_am === null && z.status_kategorie !== 'erledigt')\n        .filter((z) => !geliefert.has(z.id) && Date.parse(z.erstellt_am) <= grenze)\n        .map((z) => z.id);\n  return { upserts, erledigt };\n}\n\n/**\n * Das Label, an dem das Ticket eines Auftrags wiedergefunden wird.\n * @param {string} instanz Kurzname der Cockpit-Instanz @param {string} id Nummer des Auftrags\n */\nfunction auftragLabel(instanz, id) {\n  const name = instanz.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 100);\n  if (name === '') throw new Error('Einstellung instanz fehlt');\n  return `cockpit-${name}-auftrag-${id}`;\n}\n\n/** Reiner Text als Atlassian-Dokumentformat: Leerzeilen trennen Absätze. @param {string} text */\nfunction absaetze(text) {\n  const sauber = text.replace(/\\r\\n?/g, '\\n')\n    // eslint-disable-next-line no-control-regex\n    .replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f]/g, '');\n  return sauber\n    .split(/\\n[ \\t]*\\n/)\n    .map((absatz) => absatz.replace(/^\\n+|\\s+$/g, ''))\n    .filter(Boolean)\n    .map((absatz) => ({\n      type: 'paragraph',\n      content: absatz.split('\\n').flatMap((zeile, i) => [\n        ...(i === 0 ? [] : [{ type: 'hardBreak' }]),\n        ...(zeile === '' ? [] : [{ type: 'text', text: zeile }]),\n      ]),\n    }));\n}\n\n/**\n * Der Rumpf für `POST /issue`: festes Zielprojekt und Typ, niemand zugewiesen (kein `assignee`), ein Label.\n * @param {Auftrag} auftrag @param {Einstellungen} einstellungen\n */\nfunction auftragNachJira(auftrag, einstellungen) {\n  const herkunft = auftrag.von_modul === 'wissen' ? `Idee ${auftrag.vorgang_id}` : `${auftrag.von_modul} ${auftrag.vorgang_id}`;\n  return {\n    fields: {\n      project: { key: einstellungen.zielProjekt },\n      issuetype: { name: einstellungen.vorgangstyp },\n      summary: kuerzen(einzeilig(auftrag.inhalt.titel) || '(ohne Titel)', 255),\n      labels: [auftragLabel(einstellungen.instanz, auftrag.id)],\n      description: {\n        type: 'doc',\n        version: 1,\n        content: [...absaetze(auftrag.inhalt.beschreibung ?? ''), ...absaetze(`Aus dem Cockpit, ${herkunft}`)],\n      },\n    },\n  };\n}\n\n/**\n * Was mit einem angenommenen Auftrag zu tun ist. `gefunden`: Schlüssel des Tickets, `null` = Jira kennt keines,\n * `undefined` = Suche gescheitert. `auftrag.angenommen` ist der Stand VOR diesem Lauf.\n * @param {{ auftrag: Pick<Auftrag, 'angenommen'>, gefunden: string | null | undefined, wartetSeit: string | null, jetzt: string }} eingabe\n * @returns {'anlegen' | 'melden' | 'warten'}\n */\nfunction auftragSchritt({ auftrag, gefunden, wartetSeit, jetzt }) {\n  if (typeof gefunden === 'string') return 'melden';\n  if (gefunden === undefined) return 'warten';\n  if (wartetSeit === null) return auftrag.angenommen ? 'warten' : 'anlegen';\n  return Date.parse(jetzt) - Date.parse(wartetSeit) >= WARTEZEIT_MINUTEN * 60_000 ? 'anlegen' : 'warten';\n}\n\n/** @param {unknown} status */\nfunction istAblehnung(status) {\n  return ABLEHNUNGEN.includes(Number(status));\n}\n\n/**\n * n8n-Code-Knoten „Schritt“: je angenommenem Auftrag anlegen, melden oder warten, aus Label-Suche und Merker. Ein gemerkter\n * Schlüssel gilt vor der Suche.\n */\n\n/** @typedef {import('../tickets.js').Auftrag} Auftrag */\n/** @typedef {import('../tickets.js').Einstellungen} Einstellungen */\n\n/** @param {unknown} wert */\nconst base64 = (wert) => Buffer.from(JSON.stringify(wert), 'utf8').toString('base64');\n\n/** @param {Record<string, unknown>} antwort @returns {string | null | undefined} */\nfunction ausSuche(antwort) {\n  const gelesen = seitenLesen([antwort]);\n  const [erstes] = /** @type {{ key?: string }[]} */ (gelesen.issues);\n  if (typeof erstes?.key === 'string') return erstes.key;\n  return gelesen.vollstaendig ? null : undefined;\n}\n\nfunction knoten() {\n  const einstellungen = /** @type {Einstellungen} */ (/** @type {unknown} */ ($('Einstellungen').first().json));\n  return $input.all().map((merker, i) => {\n    const auftrag = /** @type {Auftrag} */ (/** @type {unknown} */ ($('Aufträge').itemMatching(i).json));\n    const gemerkt = typeof merker.json.schluessel === 'string' ? merker.json.schluessel : undefined;\n    const gefunden = gemerkt ?? ausSuche($('Label suchen').itemMatching(i).json);\n    const wartetSeit = typeof merker.json.wartet_seit === 'string' ? merker.json.wartet_seit : null;\n    const schritt = auftragSchritt({ auftrag, gefunden, wartetSeit, jetzt: new Date().toISOString() });\n    const rumpf = auftragNachJira(auftrag, einstellungen);\n    return {\n      json: {\n        schritt,\n        rumpf,\n        merker_base64: base64({ auftrag_id: auftrag.id, schritt, schluessel: gefunden ?? null }),\n        neu_base64: base64({ titel: rumpf.fields.summary, typ: einstellungen.vorgangstyp, jiraSeite: einstellungen.jiraSeite.replace(/\\/+$/, '') }),\n      },\n      pairedItem: { item: i },\n    };\n  });\n}\n\nreturn knoten();\n"
+      }
+    },
+    {
+      "name": "Merker schreiben",
+      "id": "tickets-sync-18",
+      "position": [
+        3520,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Merker schreiben“: `{auftrag_id, schritt, schluessel}` als Base64-JSON, VOR dem Aufruf von Jira.\n-- Beim Anlegen beginnt die Wartezeit neu; bricht der Lauf danach ab, legt erst ein späterer wieder an.\nWITH eingabe AS (\n    SELECT convert_from(decode($1, 'base64'), 'UTF8')::jsonb AS j\n)\nINSERT INTO tickets.auftrag AS m (auftrag_id, schluessel)\nSELECT j ->> 'auftrag_id', j ->> 'schluessel' FROM eingabe\nON CONFLICT (auftrag_id) DO UPDATE\n   SET wartet_seit = CASE WHEN (SELECT j ->> 'schritt' FROM eingabe) = 'anlegen' THEN now() ELSE m.wartet_seit END,\n       schluessel = coalesce(EXCLUDED.schluessel, m.schluessel)\nRETURNING schluessel;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $json.merker_base64 }}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "name": "Anlegen?",
+      "id": "tickets-sync-19",
+      "position": [
+        3740,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $('Schritt').item.json.schritt === 'anlegen' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Jira anlegen",
+      "id": "tickets-sync-20",
+      "position": [
+        3960,
+        -200
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Jira (tickets-sync)"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "url": "={{ 'https://api.atlassian.com/ex/jira/' + $('Einstellungen').first().json.cloudId + '/rest/api/3/issue' }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Schritt').item.json.rumpf) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Angelegt?",
+      "id": "tickets-sync-21",
+      "position": [
+        4180,
+        -200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.statusCode === 201 && Boolean($json.body && $json.body.key) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Schlüssel merken",
+      "id": "tickets-sync-22",
+      "position": [
+        4400,
+        -400
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Schlüssel merken“: gleich nach dem Anlegen, vor der Rückmeldung an das Cockpit.\nUPDATE tickets.auftrag SET schluessel = $2 WHERE auftrag_id = $1 RETURNING schluessel;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $('Aufträge').item.json.id }},{{ $json.body.key }}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "name": "Angelegtes melden",
+      "id": "tickets-sync-23",
+      "position": [
+        4620,
+        -400
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cockpit tickets-sync"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "={{ $('Einstellungen').first().json.cockpitUrl + '/intern/vorgaenge/auftraege/' + $('Aufträge').item.json.id + '/erledigt?modul=tickets' }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ schluessel: $json.schluessel, url: $('Einstellungen').first().json.jiraSeite.replace(/\\/+$/, '') + '/browse/' + $json.schluessel }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Angelegtes gemeldet?",
+      "id": "tickets-sync-24",
+      "position": [
+        4840,
+        -400
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.statusCode === 200 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Abgelehnt?",
+      "id": "tickets-sync-25",
+      "position": [
+        4400,
+        -200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ [400, 403, 404, 422].includes($json.statusCode) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Ablehnung prüfen",
+      "id": "tickets-sync-26",
+      "position": [
+        4620,
+        -200
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Ablehnung prüfen“: je Auftrag höchstens eine Meldung am Tag (das Cockpit entdoppelt Modul-Ereignisse nicht).\nSELECT EXISTS (\n    SELECT 1 FROM tickets.auftrag WHERE auftrag_id = $1 AND gemeldet_am IS DISTINCT FROM tickets.heute()\n) AS neu;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $('Aufträge').item.json.id }}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "name": "Noch nicht gemeldet?",
+      "id": "tickets-sync-27",
+      "position": [
+        4840,
+        -200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.neu === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Ablehnung melden",
+      "id": "tickets-sync-28",
+      "position": [
+        5060,
+        -200
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cockpit tickets-sync"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "={{ $('Einstellungen').first().json.cockpitUrl + '/intern/ereignis' }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ schluessel: 'tickets.auftrag-gescheitert', daten: { titel: 'Jira hat das Ticket zu Auftrag ' + $('Aufträge').item.json.id + ' abgelehnt (HTTP ' + $('Jira anlegen').item.json.statusCode + ')', auftrag: $('Aufträge').item.json.id } }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Ablehnung angenommen?",
+      "id": "tickets-sync-29",
+      "position": [
+        5280,
+        -200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.statusCode === 201 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Ablehnung vermerken",
+      "id": "tickets-sync-30",
+      "position": [
+        5500,
+        -200
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Ablehnung vermerken“: erst, wenn das Cockpit die Meldung angenommen hat.\nUPDATE tickets.auftrag SET gemeldet_am = tickets.heute() WHERE auftrag_id = $1 RETURNING auftrag_id;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $('Aufträge').item.json.id }}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "name": "Gefunden?",
+      "id": "tickets-sync-31",
+      "position": [
+        3960,
+        200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $('Schritt').item.json.schritt === 'melden' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Gefundenes melden",
+      "id": "tickets-sync-32",
+      "position": [
+        4620,
+        200
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cockpit tickets-sync"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "={{ $('Einstellungen').first().json.cockpitUrl + '/intern/vorgaenge/auftraege/' + $('Aufträge').item.json.id + '/erledigt?modul=tickets' }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ schluessel: $json.schluessel, url: $('Einstellungen').first().json.jiraSeite.replace(/\\/+$/, '') + '/browse/' + $json.schluessel }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Gefundenes gemeldet?",
+      "id": "tickets-sync-33",
+      "position": [
+        4840,
+        200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.statusCode === 200 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Ticket eintragen",
+      "id": "tickets-sync-34",
+      "position": [
+        5060,
+        0
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Ticket eintragen“: das gemeldete Ticket sofort zeigen (`{titel, typ, jiraSeite}` als Base64-JSON, $2 der\n-- Schlüssel). Kennt der Abgleich die Zeile schon, bleibt sie. Der nächste Lauf ersetzt die vorläufigen Werte.\nWITH eingabe AS (\n    SELECT convert_from(decode($1, 'base64'), 'UTF8')::jsonb AS j\n), neu AS (\n    INSERT INTO tickets.ticket (id, quelle, schluessel, titel, typ, status, status_kategorie, url)\n    SELECT lower('jira-' || $2), 'jira', $2, j ->> 'titel', nullif(j ->> 'typ', ''), 'Offen', 'offen',\n           (j ->> 'jiraSeite') || '/browse/' || $2\n      FROM eingabe\n    ON CONFLICT (id) DO NOTHING\n    RETURNING 1\n)\nSELECT count(*)::int AS geschrieben FROM neu;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $('Schritt').item.json.neu_base64 }},{{ $json.body.schluessel }}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "name": "Datenbankfehler",
+      "id": "tickets-sync-35",
+      "position": [
+        4180,
+        400
+      ],
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "parameters": {}
+    },
+    {
+      "name": "Sperre freigeben",
+      "id": "tickets-sync-36",
+      "position": [
+        1980,
+        800
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Sperre freigeben“: nur die eigene.\nUPDATE tickets.sperre SET bis = now() WHERE name = 'tickets-sync' AND inhaber = $1 RETURNING name;\n",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ $execution.id }}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "name": "Störung",
+      "id": "tickets-sync-37",
+      "position": [
+        2200,
+        800
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// Erzeugt von scripts/vorlage-bauen.mjs (npm run vorlage) aus vorlagen/tickets.js und vorlagen/knoten/stoerung.js. Nicht hier ändern.\n\n/**\n * Die Logik der n8n-Vorlage `tickets-sync` (COPI-260): reine Funktionen ohne Netz, Datenbank und Uhr. Sie werden von\n * `npm run vorlage` in die Code-Knoten eingebettet; Texte aus Jira und dem Cockpit sind Daten und bleiben Text.\n */\n\n/** @typedef {{ cloudId: string, jiraSeite: string, leseProjekte: string, zielProjekt: string, vorgangstyp: string, cockpitUrl: string, instanz: string }} Einstellungen */\n/** @typedef {{ id: string, quelle: 'jira', schluessel: string, titel: string, projekt: string | null, typ: string | null, status: string, status_kategorie: 'offen' | 'in_arbeit' | 'erledigt', prioritaet: string | null, zustaendig_name: string | null, zustaendig_email: string | null, faellig_am: string | null, url: string, erstellt_am: string | null, aktualisiert_am: string | null }} Ticket */\n/** @typedef {{ id: string, quelle: string, status_kategorie: string, geloescht_am: string | null, erstellt_am: string }} BestandZeile */\n/** @typedef {{ id: string, von_modul: string, vorgang_id: string, faehigkeit: string, inhalt: { titel: string, beschreibung: string | null }, angenommen: boolean }} Auftrag */\n\n/** Ein so junges Ticket wird nicht `erledigt`, auch wenn die Suche es (noch) nicht liefert. */\nconst SCHONFRIST_MINUTEN = 30;\n/** So lange wird nach einem Versuch gewartet, bis angenommene Aufträge ohne Fund (erneut) angelegt werden. */\nconst WARTEZEIT_MINUTEN = 10;\n\n/** Antworten, bei denen Jira sicher nichts angelegt hat und eine Wiederholung allein nicht hilft. */\nconst ABLEHNUNGEN = [400, 403, 404, 422];\n\n/** @param {unknown} wert @returns {Record<string, unknown>} */\nfunction objekt(wert) {\n  return typeof wert === 'object' && wert !== null ? /** @type {Record<string, unknown>} */ (wert) : {};\n}\n\n/** Ohne Steuerzeichen (Zeilenumbruch und Tabulator werden Leerzeichen). @param {string} text */\nfunction einzeilig(text) {\n  // eslint-disable-next-line no-control-regex\n  return text.replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').trim();\n}\n\n/** Höchstens `zeichen` Zeichen, ohne ein Zeichen zu zerteilen. @param {string} text @param {number} zeichen */\nfunction kuerzen(text, zeichen) {\n  return [...text].slice(0, zeichen).join('');\n}\n\n/** Text oder `null`, nie ein leerer Text. @param {unknown} wert */\nfunction wertOderNull(wert) {\n  return typeof wert === 'string' ? einzeilig(wert) || null : null;\n}\n\n/** @param {unknown} wert */\nfunction zeitpunkt(wert) {\n  const zeit = typeof wert === 'string' ? Date.parse(wert) : Number.NaN;\n  return Number.isNaN(zeit) ? null : new Date(zeit).toISOString();\n}\n\n/** @param {string} text Ein Wert in Anführungszeichen für JQL. */\nfunction jqlText(text) {\n  return `\"${text.replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"')}\"`;\n}\n\n/**\n * Die Leseprojekte aus den Einstellungen (durch Komma getrennt), das Zielprojekt immer dabei: sonst gälte jedes\n * angelegte Ticket nach der Schonfrist als erledigt.\n * @param {string} leseProjekte @param {string} zielProjekt\n */\nfunction projekteAus(leseProjekte, zielProjekt) {\n  return [...new Set([...leseProjekte.split(','), zielProjekt].map((p) => p.trim()).filter(Boolean))];\n}\n\n/** @param {{ projekte: string[], seit?: string }} eingabe */\nfunction jqlBauen({ projekte, seit }) {\n  if (projekte.length === 0) throw new Error('Kein Projekt in den Einstellungen');\n  const bedingungen = [`project in (${projekte.map(jqlText).join(', ')})`, 'statusCategory != Done'];\n  if (seit !== undefined) bedingungen.push(`updated >= \"${new Date(seit).toISOString().slice(0, 16).replace('T', ' ')}\"`);\n  return `${bedingungen.join(' AND ')} ORDER BY created ASC`;\n}\n\n/** @param {string} label */\nfunction labelJql(label) {\n  return `labels = ${jqlText(label)} ORDER BY created ASC`;\n}\n\n/**\n * Ein Issue der Suche als Zeile von `tickets.ticket`; `null`, wenn Schlüssel oder Status fehlen.\n * @param {unknown} issue @param {Pick<Einstellungen, 'jiraSeite'>} einstellungen\n * @returns {Ticket | null}\n */\nfunction ausJira(issue, einstellungen) {\n  const roh = objekt(issue);\n  const felder = objekt(roh.fields);\n  const status = objekt(felder.status);\n  const statusName = wertOderNull(status.name);\n  const schluessel = typeof roh.key === 'string' ? roh.key : '';\n  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(schluessel) || statusName === null) return null;\n  const kategorie = objekt(status.statusCategory).key;\n  const zustaendig = objekt(felder.assignee);\n  const faellig = typeof felder.duedate === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(felder.duedate) ? felder.duedate : null;\n  return {\n    id: `jira-${schluessel.toLowerCase()}`,\n    quelle: 'jira',\n    schluessel,\n    titel: kuerzen(wertOderNull(felder.summary) ?? '(ohne Titel)', 500),\n    projekt: wertOderNull(objekt(felder.project).name),\n    typ: wertOderNull(objekt(felder.issuetype).name),\n    status: statusName,\n    status_kategorie: kategorie === 'done' ? 'erledigt' : kategorie === 'indeterminate' ? 'in_arbeit' : 'offen',\n    prioritaet: wertOderNull(objekt(felder.priority).name),\n    zustaendig_name: wertOderNull(zustaendig.displayName),\n    zustaendig_email: wertOderNull(zustaendig.emailAddress),\n    faellig_am: faellig,\n    url: ticketUrl(einstellungen.jiraSeite, schluessel),\n    erstellt_am: zeitpunkt(felder.created),\n    aktualisiert_am: zeitpunkt(felder.updated),\n  };\n}\n\n/** @param {string} jiraSeite @param {string} schluessel */\nfunction ticketUrl(jiraSeite, schluessel) {\n  return `${jiraSeite.replace(/\\/+$/, '')}/browse/${schluessel}`;\n}\n\n/** Warum eine Seite der Suche nicht zählt, sonst `null`. @param {Record<string, unknown>} seite */\nfunction seitenFehler(seite) {\n  if (typeof seite.statusCode !== 'number') return 'keine Antwort';\n  // Jira antwortet bei ungültigem Zugang mitunter als „nicht angemeldet“ mit 200 und leerer Liste.\n  const anmeldung = String(objekt(seite.headers)['x-seraph-loginreason'] ?? '');\n  if (/FAILED|DENIED/.test(anmeldung)) return 'nicht angemeldet';\n  return seite.statusCode === 200 && Array.isArray(objekt(seite.body).issues) ? null : `HTTP ${seite.statusCode}`;\n}\n\n/**\n * Die Seiten einer Suche (je `{ statusCode, headers, body }`). Vollständig ist sie nur, wenn jede Seite gelesen wurde und\n * die letzte kein `nextPageToken` mehr nennt.\n * @param {unknown[]} seiten\n */\nfunction seitenLesen(seiten) {\n  /** @type {unknown[]} */\n  const issues = [];\n  /** @type {string | null} */\n  let fehler = seiten.length === 0 ? 'keine Antwort' : null;\n  for (const roh of seiten) {\n    const seite = objekt(roh);\n    fehler ??= seitenFehler(seite);\n    const gelesen = objekt(seite.body).issues;\n    if (seite.statusCode === 200 && Array.isArray(gelesen)) issues.push(...gelesen);\n  }\n  if (fehler === null && objekt(objekt(seiten.at(-1)).body).nextPageToken) fehler = 'nicht alle Seiten gelesen';\n  return { issues, vollstaendig: fehler === null, fehler };\n}\n\n/**\n * Was zu schreiben ist. `erledigt` werden nur offene, nicht markierte Zeilen der Quelle `jira`, die ein vollständiger Lauf\n * nicht mehr geliefert hat und die älter als die Schonfrist sind.\n * @param {{ gelesen: Ticket[], vollstaendig: boolean, bestand: BestandZeile[], jetzt: string }} eingabe\n */\nfunction abgleichPlanen({ gelesen, vollstaendig, bestand, jetzt }) {\n  const upserts = [...new Map(gelesen.map((t) => [t.id, t])).values()];\n  const geliefert = new Set(upserts.map((t) => t.id));\n  const grenze = Date.parse(jetzt) - SCHONFRIST_MINUTEN * 60_000;\n  const erledigt = !vollstaendig\n    ? []\n    : bestand\n        .filter((z) => z.quelle === 'jira' && z.geloescht_am === null && z.status_kategorie !== 'erledigt')\n        .filter((z) => !geliefert.has(z.id) && Date.parse(z.erstellt_am) <= grenze)\n        .map((z) => z.id);\n  return { upserts, erledigt };\n}\n\n/**\n * Das Label, an dem das Ticket eines Auftrags wiedergefunden wird.\n * @param {string} instanz Kurzname der Cockpit-Instanz @param {string} id Nummer des Auftrags\n */\nfunction auftragLabel(instanz, id) {\n  const name = instanz.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 100);\n  if (name === '') throw new Error('Einstellung instanz fehlt');\n  return `cockpit-${name}-auftrag-${id}`;\n}\n\n/** Reiner Text als Atlassian-Dokumentformat: Leerzeilen trennen Absätze. @param {string} text */\nfunction absaetze(text) {\n  const sauber = text.replace(/\\r\\n?/g, '\\n')\n    // eslint-disable-next-line no-control-regex\n    .replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f]/g, '');\n  return sauber\n    .split(/\\n[ \\t]*\\n/)\n    .map((absatz) => absatz.replace(/^\\n+|\\s+$/g, ''))\n    .filter(Boolean)\n    .map((absatz) => ({\n      type: 'paragraph',\n      content: absatz.split('\\n').flatMap((zeile, i) => [\n        ...(i === 0 ? [] : [{ type: 'hardBreak' }]),\n        ...(zeile === '' ? [] : [{ type: 'text', text: zeile }]),\n      ]),\n    }));\n}\n\n/**\n * Der Rumpf für `POST /issue`: festes Zielprojekt und Typ, niemand zugewiesen (kein `assignee`), ein Label.\n * @param {Auftrag} auftrag @param {Einstellungen} einstellungen\n */\nfunction auftragNachJira(auftrag, einstellungen) {\n  const herkunft = auftrag.von_modul === 'wissen' ? `Idee ${auftrag.vorgang_id}` : `${auftrag.von_modul} ${auftrag.vorgang_id}`;\n  return {\n    fields: {\n      project: { key: einstellungen.zielProjekt },\n      issuetype: { name: einstellungen.vorgangstyp },\n      summary: kuerzen(einzeilig(auftrag.inhalt.titel) || '(ohne Titel)', 255),\n      labels: [auftragLabel(einstellungen.instanz, auftrag.id)],\n      description: {\n        type: 'doc',\n        version: 1,\n        content: [...absaetze(auftrag.inhalt.beschreibung ?? ''), ...absaetze(`Aus dem Cockpit, ${herkunft}`)],\n      },\n    },\n  };\n}\n\n/**\n * Was mit einem angenommenen Auftrag zu tun ist. `gefunden`: Schlüssel des Tickets, `null` = Jira kennt keines,\n * `undefined` = Suche gescheitert. `auftrag.angenommen` ist der Stand VOR diesem Lauf.\n * @param {{ auftrag: Pick<Auftrag, 'angenommen'>, gefunden: string | null | undefined, wartetSeit: string | null, jetzt: string }} eingabe\n * @returns {'anlegen' | 'melden' | 'warten'}\n */\nfunction auftragSchritt({ auftrag, gefunden, wartetSeit, jetzt }) {\n  if (typeof gefunden === 'string') return 'melden';\n  if (gefunden === undefined) return 'warten';\n  if (wartetSeit === null) return auftrag.angenommen ? 'warten' : 'anlegen';\n  return Date.parse(jetzt) - Date.parse(wartetSeit) >= WARTEZEIT_MINUTEN * 60_000 ? 'anlegen' : 'warten';\n}\n\n/** @param {unknown} status */\nfunction istAblehnung(status) {\n  return ABLEHNUNGEN.includes(Number(status));\n}\n\n/**\n * n8n-Code-Knoten „Störung“: nach allen Aufträgen; ein Item, wenn der Lauf gestört war, sonst keines. Der Text nennt nur Stelle\n * und Statuscode, nie eine Antwort oder Zugangsdaten.\n */\n\n/** @param {string} name */\nfunction antworten(name) {\n  return $(name).isExecuted ? $(name).all().map((i) => i.json) : [];\n}\n\n/** @param {string} stelle @param {string} knotenName @param {(status: unknown) => boolean} inOrdnung */\nfunction fehlerIn(stelle, knotenName, inOrdnung) {\n  const falsch = antworten(knotenName).find((a) => !inOrdnung(a.statusCode));\n  if (falsch === undefined) return null;\n  return `${stelle} (${typeof falsch.statusCode === 'number' ? `HTTP ${falsch.statusCode}` : 'keine Antwort'})`;\n}\n\nfunction knoten() {\n  const lesen = $('Abgleich').first().json.fehler;\n  const fehler =\n    (typeof lesen === 'string' ? `Lesen aus Jira (${lesen})` : null) ??\n    ($('Datenbankfehler').isExecuted ? 'Datenbank bei einem Auftrag' : null) ??\n    fehlerIn('Aufträge holen', 'Aufträge holen', (s) => s === 200) ??\n    fehlerIn('Auftrag annehmen', 'Annehmen', (s) => s === 200 || s === 409 || s === 404) ??\n    fehlerIn('Suche nach dem Ticket eines Auftrags', 'Label suchen', (s) => s === 200) ??\n    fehlerIn('Anlegen in Jira', 'Jira anlegen', (s) => s === 201 || istAblehnung(s)) ??\n    fehlerIn('Rückmeldung an das Cockpit', 'Gefundenes melden', (s) => s === 200 || s === 409) ??\n    fehlerIn('Rückmeldung an das Cockpit', 'Angelegtes melden', (s) => s === 200 || s === 409);\n  return fehler === null ? [] : [{ json: { rumpf: { schluessel: 'tickets.abgleich-gestoert', daten: { titel: `Störung: ${fehler}`.slice(0, 120) } }, grund: fehler } }];\n}\n\nreturn knoten();\n"
+      }
+    },
+    {
+      "name": "Störung prüfen",
+      "id": "tickets-sync-38",
+      "position": [
+        2420,
+        800
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Störung prüfen“: höchstens eine Meldung am Tag.\nSELECT EXISTS (\n    SELECT 1 FROM tickets.sperre WHERE name = 'tickets-sync' AND gemeldet_am IS DISTINCT FROM tickets.heute()\n) AS neu;\n",
+        "options": {
+          "queryBatching": "independently"
+        }
+      }
+    },
+    {
+      "name": "Störung neu?",
+      "id": "tickets-sync-39",
+      "position": [
+        2640,
+        800
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.neu === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Störung melden",
+      "id": "tickets-sync-40",
+      "position": [
+        2860,
+        800
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cockpit tickets-sync"
+        }
+      },
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "={{ $('Einstellungen').first().json.cockpitUrl + '/intern/ereignis' }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Störung').first().json.rumpf) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "name": "Störung angenommen?",
+      "id": "tickets-sync-41",
+      "position": [
+        3080,
+        800
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wenn",
+              "leftValue": "={{ $json.statusCode === 201 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Störung vermerken",
+      "id": "tickets-sync-42",
+      "position": [
+        3300,
+        800
+      ],
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "name": "Cockpit DB tickets-sync"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n-Knoten „Störung vermerken“: erst, wenn das Cockpit die Meldung angenommen hat.\nUPDATE tickets.sperre SET gemeldet_am = tickets.heute() WHERE name = 'tickets-sync' RETURNING name;\n",
+        "options": {
+          "queryBatching": "independently"
+        }
+      }
+    },
+    {
+      "name": "Lauf gestört",
+      "id": "tickets-sync-43",
+      "position": [
+        2420,
+        1000
+      ],
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "parameters": {
+        "errorMessage": "={{ 'tickets-sync gestört: ' + $('Störung').first().json.grund }}"
+      }
+    }
+  ],
+  "connections": {
+    "Alle 5 Minuten": {
+      "main": [
+        [
+          {
+            "node": "Einstellungen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Einstellungen": {
+      "main": [
+        [
+          {
+            "node": "Suche vorbereiten",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Suche vorbereiten": {
+      "main": [
+        [
+          {
+            "node": "Sperre nehmen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sperre nehmen": {
+      "main": [
+        [
+          {
+            "node": "Sperre frei?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sperre frei?": {
+      "main": [
+        [
+          {
+            "node": "Jira lesen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jira lesen": {
+      "main": [
+        [
+          {
+            "node": "Bestand lesen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bestand lesen": {
+      "main": [
+        [
+          {
+            "node": "Abgleich",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Abgleich": {
+      "main": [
+        [
+          {
+            "node": "Tickets schreiben",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tickets schreiben": {
+      "main": [
+        [
+          {
+            "node": "Aufträge holen",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Sperre freigeben",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aufträge holen": {
+      "main": [
+        [
+          {
+            "node": "Aufträge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aufträge": {
+      "main": [
+        [
+          {
+            "node": "Annehmen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Annehmen": {
+      "main": [
+        [
+          {
+            "node": "Angenommen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Angenommen?": {
+      "main": [
+        [
+          {
+            "node": "Label suchen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label suchen": {
+      "main": [
+        [
+          {
+            "node": "Merker lesen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merker lesen": {
+      "main": [
+        [
+          {
+            "node": "Schritt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Datenbankfehler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schritt": {
+      "main": [
+        [
+          {
+            "node": "Merker schreiben",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merker schreiben": {
+      "main": [
+        [
+          {
+            "node": "Anlegen?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Datenbankfehler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anlegen?": {
+      "main": [
+        [
+          {
+            "node": "Jira anlegen",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gefunden?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jira anlegen": {
+      "main": [
+        [
+          {
+            "node": "Angelegt?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Angelegt?": {
+      "main": [
+        [
+          {
+            "node": "Schlüssel merken",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Abgelehnt?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schlüssel merken": {
+      "main": [
+        [
+          {
+            "node": "Angelegtes melden",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Datenbankfehler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Angelegtes melden": {
+      "main": [
+        [
+          {
+            "node": "Angelegtes gemeldet?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Angelegtes gemeldet?": {
+      "main": [
+        [
+          {
+            "node": "Ticket eintragen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Abgelehnt?": {
+      "main": [
+        [
+          {
+            "node": "Ablehnung prüfen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ablehnung prüfen": {
+      "main": [
+        [
+          {
+            "node": "Noch nicht gemeldet?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Datenbankfehler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Noch nicht gemeldet?": {
+      "main": [
+        [
+          {
+            "node": "Ablehnung melden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ablehnung melden": {
+      "main": [
+        [
+          {
+            "node": "Ablehnung angenommen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ablehnung angenommen?": {
+      "main": [
+        [
+          {
+            "node": "Ablehnung vermerken",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ablehnung vermerken": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Datenbankfehler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ticket eintragen": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Datenbankfehler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gefunden?": {
+      "main": [
+        [
+          {
+            "node": "Gefundenes melden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gefundenes melden": {
+      "main": [
+        [
+          {
+            "node": "Gefundenes gemeldet?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gefundenes gemeldet?": {
+      "main": [
+        [
+          {
+            "node": "Ticket eintragen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sperre freigeben": {
+      "main": [
+        [
+          {
+            "node": "Störung",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Störung": {
+      "main": [
+        [
+          {
+            "node": "Störung prüfen",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Lauf gestört",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Störung prüfen": {
+      "main": [
+        [
+          {
+            "node": "Störung neu?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Störung neu?": {
+      "main": [
+        [
+          {
+            "node": "Störung melden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Störung melden": {
+      "main": [
+        [
+          {
+            "node": "Störung angenommen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Störung angenommen?": {
+      "main": [
+        [
+          {
+            "node": "Störung vermerken",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 600
+  },
+  "pinData": {},
+  "active": false
+}

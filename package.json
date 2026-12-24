@@ -20,6 +20,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "vorlage": "node scripts/vorlage-bauen.mjs",
     "secretscan": "sh scripts/secret-scan.sh"
   },
   "devDependencies": {
