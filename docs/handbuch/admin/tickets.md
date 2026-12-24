@@ -36,7 +36,7 @@ Tickets, auch die anderer. Welche Projekte abgeglichen werden, legt fest, wer di
 | Ereignis | Schwere | Bedeutung |
 | --- | --- | --- |
 | Ticket zu einem Auftrag nicht angelegt | Störung | Ein anderes Modul hat ein Ticket beauftragt, Jira hat es abgelehnt. Der Auftrag bleibt „In Arbeit“; der Agent versucht es weiter, bis die Ursache behoben ist. Gemeldet je Auftrag höchstens einmal am Tag. |
-| Abgleich mit Jira gestört | Störung | Eine Einstellung fehlt (die Meldung nennt sie), das Token passt nicht, oder Jira oder das Cockpit hat nicht wie erwartet geantwortet. Die Liste zeigt den letzten Stand; nichts wird als erledigt markiert. Token, Einstellungen, Cockpit und Jira melden je höchstens einmal am Tag. Nur bei Token und Einstellungen gilt: Hatte dazwischen ein Lauf beides in Ordnung, meldet ein neuer Fehler auch am selben Tag wieder. Solange noch etwas fehlt, kommt keine zweite Meldung. |
+| Abgleich mit Jira gestört | Störung | Eine Einstellung fehlt (die Meldung nennt sie), das Token passt nicht, oder Jira oder das Cockpit hat nicht wie erwartet geantwortet. Die Liste zeigt den letzten Stand; nichts wird als erledigt markiert. Token, Einstellungen, der Abruf der Einstellungen aus dem Cockpit und der übrige Abgleich melden je höchstens einmal am Tag. Nur bei Token und Einstellungen gilt: Hatte dazwischen ein Lauf beides in Ordnung, meldet ein neuer Fehler auch am selben Tag wieder. Solange noch etwas fehlt, kommt keine zweite Meldung. |
 
 ## Ticket erzeugen
 
