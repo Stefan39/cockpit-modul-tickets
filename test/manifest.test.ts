@@ -7,6 +7,7 @@ import { satisfies } from 'semver';
 import { describe, expect, it } from 'vitest';
 import { paketPruefen } from '@stefan39/cockpit/installer/paket';
 import { manifestAusText, type ModulManifest } from '@stefan39/cockpit/module/manifest/schema';
+import { FELD_NAMEN } from '../vorlagen/tickets.js';
 import { KERN_VERSION, MANIFEST_DATEI } from './hilfen.js';
 import { paketLesen } from './paket.js';
 
@@ -27,9 +28,10 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(ergebnis.ok ? 'gültig' : ergebnis.grund).toBe('gültig');
   });
 
-  it('verlangt Kern 2.8 und passt zum Paket', () => {
+  it('verlangt Kern 2.10 und passt zum Paket', () => {
     const manifest = geprueft();
-    expect(manifest.kern).toBe('>=2.8.0');
+    expect(manifest.kern).toBe('>=2.10.0');
+    expect(manifest.version).toBe('0.3.0');
     expect(manifest.version).toBe(PAKET.version);
     expect(manifest.lizenz).toBe(PAKET.license);
   });
@@ -61,7 +63,8 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(ansicht?.rollen).toEqual(['betriebs_admin', 'betrieb_mitarbeiter']);
     expect(ansicht?.agent).toBe('tickets-sync');
     expect(ansicht?.statuswoerter).toEqual({ rot: 'Überfällig', gelb: 'In Arbeit', gruen: 'Offen' });
-    expect(ansicht?.spalten.find((spalte) => spalte.name === 'link')).toMatchObject({ format: 'link', domains: ['atlassian.net'] });
+    expect(ansicht?.spalten.find((spalte) => spalte.name === 'link')).toMatchObject({ format: 'link', domains_aus: 'ticketsystem' });
+    expect(ansicht?.spalten.find((spalte) => spalte.name === 'link')).not.toHaveProperty('domains');
     expect(ansicht?.spalten.map((spalte) => spalte.name).filter((name) => name.includes('email'))).toEqual([]);
   });
 
@@ -70,6 +73,17 @@ describe('Manifest cockpit-modul.yaml', () => {
       ['meine', 'Meine offenen Tickets', '2x1', { view: 'v_modul_tickets_widget_meine', konto: 'konto_email', verweis: 'ticket_id' }],
       ['status', 'Tickets nach Status', '1x1', { view: 'v_modul_tickets_widget_status' }],
     ]);
+  });
+
+  it('hat vier Pflichteinstellungen, nur das Ticketsystem mit Standard; die Vorlage nennt sie wie das Cockpit', () => {
+    const felder = geprueft().einstellungen;
+    expect(felder.map((feld) => [feld.kennung, feld.typ, feld.pflicht, feld.standard])).toEqual([
+      ['ticketsystem', 'text', true, 'atlassian.net'],
+      ['lese-projekte', 'text', true, undefined],
+      ['ziel-projekt', 'text', true, undefined],
+      ['vorgangstyp', 'text', true, undefined],
+    ]);
+    expect(Object.fromEntries(felder.map((feld) => [feld.kennung, feld.label]))).toEqual(FELD_NAMEN);
   });
 
   it('liefert die n8n-Vorlage beim Agenten mit', () => {
@@ -96,7 +110,7 @@ describe('Manifest cockpit-modul.yaml', () => {
     expect(ergebnis.rechte).toContain('TO tickets_agent;');
   });
 
-  it('einen Kern vor 2.8 lehnt der Installer ab', () => {
-    expect(pruefen('2.7.0')).toEqual({ ok: false, grund: expect.stringContaining('braucht Cockpit >=2.8.0, installiert ist 2.7.0') as string });
+  it('einen Kern vor 2.10 lehnt der Installer ab', () => {
+    expect(pruefen('2.9.0')).toEqual({ ok: false, grund: expect.stringContaining('braucht Cockpit >=2.10.0, installiert ist 2.9.0') as string });
   });
 });

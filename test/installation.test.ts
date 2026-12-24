@@ -10,6 +10,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Zugang } from '@stefan39/cockpit/auth/berechtigung';
 import type { SitzungLesen } from '@stefan39/cockpit/auth/zwei-faktor-tor';
+import { einstellungenSpeichern, einstellungenStand } from '@stefan39/cockpit/module/einstellungen-speicher';
+import { aktiveModule } from '@stefan39/cockpit/module/modul-speicher';
 import { buildApp } from '@stefan39/cockpit/server/app';
 import { fachMigrationenEinspielen } from '@stefan39/cockpit/testen/fach-migrationen';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
@@ -18,6 +20,7 @@ import { adresseAls, instanzAnlegen, KENNUNG, psqlEinsetzen, type Instanz } from
 import { COMMIT, paketLesen } from './paket.js';
 
 const ALT = 'test/fixtures/0.1.0';
+const VORHER = 'test/fixtures/0.2.0';
 const VIEWS = ['v_modul_tickets_ticket', 'v_modul_tickets_widget_meine', 'v_modul_tickets_widget_status'];
 const LAUF = 'lauf-1';
 
@@ -44,8 +47,8 @@ const VORLAGEN_SQL: readonly (readonly [string, readonly string[]])[] = [
   ['ticket-eintragen', [base64({ titel: 'Angelegt', typ: 'Task', jiraSeite: 'https://beispiel.invalid.atlassian.net' }), 'N-2']],
   ['ablehnung-pruefen', ['7']],
   ['ablehnung-vermerken', ['7']],
-  ['stoerung-pruefen', []],
-  ['stoerung-vermerken', []],
+  ['stoerung-pruefen', ['tickets-sync', '-']],
+  ['stoerung-vermerken', ['tickets-sync']],
   ['sperre-freigeben', [LAUF]],
 ];
 
@@ -133,7 +136,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       await installieren();
       await ticket(pool, 'A-1', { titel: 'Erstes Ticket' });
       expect(await modulZeile()).toEqual([
-        { version: 1, aktiv: true, paket_version: '0.2.0', view_schema: 'tickets', herkunft: `github.com/Stefan39/cockpit-modul-tickets@${COMMIT}` },
+        { version: 1, aktiv: true, paket_version: '0.3.0', view_schema: 'tickets', herkunft: `github.com/Stefan39/cockpit-modul-tickets@${COMMIT}` },
       ]);
       const gebucht = await pool.query('SELECT version, herkunft, angewendet_von FROM tickets._migration ORDER BY version');
       expect(gebucht.rows).toEqual([1, 2].map((version) => ({ version, herkunft: `github.com/Stefan39/cockpit-modul-tickets@${COMMIT}`, angewendet_von: 'tickets_modul' })));
@@ -173,6 +176,13 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       expect(VORLAGEN_SQL.map(([name]) => `${name}.sql`).sort()).toEqual(readdirSync('vorlagen/sql').sort());
       const agent = await instanz.agentZugang();
       await vorlagenAusfuehren(agent);
+      // Die Zeilen nur für Meldungen: die Agentenrolle legt sie mit ihren Rechten an, und keine ist eine gehaltene Sperre.
+      for (const zeile of ['tickets-sync-token', 'tickets-sync-einstellungen', 'tickets-sync-cockpit']) {
+        expect((await agent.query(readFileSync('vorlagen/sql/stoerung-pruefen.sql', 'utf8'), [zeile, '-'])).rows).toEqual([{ neu: true }]);
+        expect((await agent.query(readFileSync('vorlagen/sql/stoerung-vermerken.sql', 'utf8'), [zeile])).rowCount).toBe(1);
+        expect((await agent.query(readFileSync('vorlagen/sql/stoerung-pruefen.sql', 'utf8'), [zeile, '-'])).rows).toEqual([{ neu: false }]);
+      }
+      expect((await pool.query("SELECT 1 FROM tickets.sperre WHERE name <> 'tickets-sync' AND (bis > now() OR inhaber <> '')")).rowCount).toBe(0);
 
       const tabellen = await pool.query<{ objekt: string; rechte: string }>(
         `SELECT n.nspname || '.' || c.relname AS objekt, string_agg(p.recht, ',' ORDER BY p.stelle) AS rechte
@@ -210,6 +220,74 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       const vorher = await stand();
       await installieren();
       expect(await stand()).toEqual(vorher);
+    });
+  });
+
+  async function einrichten(werte: Readonly<Record<string, string | null>>): Promise<void> {
+    const aenderungen = Object.entries(werte).map(([einstellung, wert]) => ({ einstellung, wert }));
+    const stand = await einstellungenStand(pool, KENNUNG);
+    expect(await einstellungenSpeichern(pool, { modul: KENNUNG, konto: 'konto-installation', stand, aenderungen })).toBe(true);
+  }
+
+  describe('Update von 0.2.0 mit Daten', () => {
+    const zeilen = async (): Promise<unknown[]> => [
+      (await pool.query('SELECT * FROM tickets.ticket ORDER BY id')).rows,
+      (await pool.query('SELECT * FROM tickets.sperre ORDER BY name')).rows,
+      (await pool.query('SELECT * FROM tickets.auftrag ORDER BY auftrag_id')).rows,
+      (await pool.query('SELECT * FROM tickets._migration ORDER BY version')).rows,
+    ];
+    const rechte = async (): Promise<unknown[]> =>
+      (
+        await pool.query(
+          `SELECT c.relname, pg_get_userbyid(c.relowner) AS eigner, c.relacl::text AS rechte FROM pg_class c
+            WHERE c.relnamespace = 'tickets'::regnamespace AND c.relkind IN ('r', 'v') ORDER BY 1`,
+        )
+      ).rows;
+
+    it('alle Zeilen bleiben gleich, die Leserolle liest die Views weiter, Agent und Passwort bleiben', async () => {
+      expect(await instanz.installieren(paketLesen(VORHER))).toEqual({ ok: true });
+      const agent = await instanz.agentZugang();
+      for (const [name, werte] of VORLAGEN_SQL) {
+        await agent.query(readFileSync(`${VORHER}/sql-der-vorlage/${name}.sql`, 'utf8'), name.startsWith('stoerung') ? [] : [...werte]);
+      }
+      await ticket(pool, 'A-1', { titel: 'Von vorher', faellig: -2 });
+      const vorher = await zeilen();
+      expect(vorher.map((tabelle) => (tabelle as unknown[]).length)).toEqual([3, 1, 1, 2]);
+      const sichten = await inhalte(instanz.leser as pg.Pool, 'tickets');
+      const [rechteVorher, pruefwert] = [await rechte(), await passwortPruefwert()];
+
+      await installieren();
+
+      expect(await zeilen()).toEqual(vorher);
+      expect(await inhalte(instanz.leser as pg.Pool, 'tickets')).toEqual(sichten);
+      expect(await rechte()).toEqual(rechteVorher);
+      expect(await passwortPruefwert()).toEqual(pruefwert);
+      expect(await modulZeile()).toEqual([
+        expect.objectContaining({ version: 1, aktiv: false, paket_version: '0.2.0' }),
+        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.3.0' }),
+      ]);
+      await vorlagenAusfuehren(agent);
+      expect((await seite('/module/tickets')).html).toContain('Von vorher');
+    });
+  });
+
+  describe('Einstellung „ticketsystem“', () => {
+    const ATLASSIAN = 'https://beispiel.invalid.atlassian.net/browse/A-1';
+    const EIGENES = 'https://jira.beispiel.example/browse/B-1';
+    const verlinkt = async (id: string, url: string): Promise<boolean> => (await seite(`/module/tickets/${id}`)).html.includes(`href="${url}"`);
+
+    it('bestimmt, welche Links klickbar sind: ab Werk atlassian.net, sonst die eingetragene Domain', async () => {
+      await installieren();
+      await ticket(pool, 'A-1');
+      await ticket(pool, 'B-1');
+      await pool.query("UPDATE tickets.ticket SET url = $1 WHERE id = 'jira-b-1'", [EIGENES]);
+      const domains = async (): Promise<unknown> => (await aktiveModule(pool)).find((modul) => modul.kennung === KENNUNG)?.manifest?.ansicht?.spalten.find((spalte) => spalte.name === 'link');
+      expect(await domains()).toMatchObject({ domains_aus: 'ticketsystem' });
+      expect([await verlinkt('jira-a-1', ATLASSIAN), await verlinkt('jira-b-1', EIGENES)]).toEqual([true, false]);
+
+      await einrichten({ ticketsystem: 'beispiel.example' });
+      expect([await verlinkt('jira-a-1', ATLASSIAN), await verlinkt('jira-b-1', EIGENES)]).toEqual([false, true]);
+      expect((await seite('/module/tickets/jira-a-1')).html).toContain(ATLASSIAN);
     });
   });
 
@@ -294,7 +372,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       expect(await inhalte(instanz.leser as pg.Pool, 'tickets')).toEqual(vorher);
       expect(await modulZeile()).toEqual([
         expect.objectContaining({ version: 1, aktiv: false, view_schema: null }),
-        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.2.0', view_schema: 'tickets' }),
+        expect.objectContaining({ version: 2, aktiv: true, paket_version: '0.3.0', view_schema: 'tickets' }),
       ]);
       expect((await pool.query('SELECT version, herkunft FROM tickets._migration ORDER BY version')).rows).toEqual([
         { version: 1, herkunft: 'hand:tickets/0001_ticket.sql' },
@@ -321,6 +399,7 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
         ...paket,
         quelle: { besitzer: 'beispiel', repo: 'cockpit-modul-tickets', fremd: true },
         dateien: new Map([...paket.dateien, ['cockpit-modul.yaml', imFork(paket.dateien.get('cockpit-modul.yaml') ?? '')]]),
+        roh: new Map([...paket.roh, ['cockpit-modul.yaml', Buffer.from(imFork(paket.dateien.get('cockpit-modul.yaml') ?? ''))]]),
       };
       expect(await instanz.installieren(fork)).toEqual({ ok: false, grund: expect.stringContaining('aus einer anderen Quelle') as string });
 

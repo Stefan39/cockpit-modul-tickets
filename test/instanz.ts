@@ -35,7 +35,7 @@ export interface Instanz {
   installieren(paket: Paket): Promise<InstallationErgebnis>;
   /** `agent-zugang tickets`: neues Passwort, angemeldeter Pool des Agenten. */
   agentZugang(): Promise<pg.Pool>;
-  /** Modul, Schema, alte Views und beide Modulrollen weg. */
+  /** Modul samt Einstellungen und Token, Schema, alte Views und beide Modulrollen weg. */
   zuruecksetzen(): Promise<void>;
   abbauen(): Promise<void>;
 }
@@ -139,7 +139,22 @@ export async function instanzAnlegen(url: string): Promise<Instanz> {
     return id;
   }
 
+  /** Einstellungen und Token lassen sich sonst nicht entfernen; die nächste Testdatei soll sie nicht erben. */
+  async function einstellungenUndTokenEntfernen(): Promise<void> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query('DELETE FROM cockpit.modul_einstellung WHERE modul_kennung = $1', [KENNUNG]);
+      await client.query('DELETE FROM cockpit.api_token');
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+  }
+
   async function zuruecksetzen(): Promise<void> {
+    await einstellungenUndTokenEntfernen();
     await pool.query('DELETE FROM cockpit.eingriff');
     await pool.query('DELETE FROM cockpit.modul_pruefung');
     await pool.query('DELETE FROM cockpit.modul WHERE kennung = $1', [KENNUNG]);

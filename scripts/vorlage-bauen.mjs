@@ -5,6 +5,7 @@
  * `vorlagen/sql/`. Ein Test prüft, dass die eingecheckte Datei genau dem entspricht, was dieses Skript erzeugt.
  *
  * In die Vorlage gehören nur Platzhalter: Adressen im Knoten „Einstellungen“, Zugänge als Credential-Namen. Keine Geheimnisse.
+ * Projekte und Vorgangstyp stehen nicht hier, sondern im Cockpit („Einrichten“); der Agent holt sie bei jedem Lauf.
  *
  * **Reihenfolge:** `executionOrder: v1` arbeitet Verzweigungen nacheinander ab, die obere zuerst. Darauf beruhen die
  * Abzweige hinter „Tickets schreiben“ (erst alle Aufträge, dann Sperre freigeben) und hinter „Störung“ (erst melden, dann
@@ -133,9 +134,6 @@ function wenn(bedingung) {
 export const EINSTELLUNGEN = {
   cloudId: '<cloud-id>',
   jiraSeite: '<jira-seite>',
-  leseProjekte: '<lese-projekte>',
-  zielProjekt: '<ziel-projekt>',
-  vorgangstyp: '<vorgangstyp>',
   cockpitUrl: '<cockpit-adresse>',
   instanz: '<instanz>',
 };
@@ -145,8 +143,9 @@ const NOTIZ = `## Tickets-Abgleich (tickets-sync)
 Liest offene Jira-Tickets in das Cockpit-Modul „Tickets“ und legt für Aufträge aus dem Cockpit je ein Ticket an, alle 5 Minuten.
 
 **Vor dem Aktivieren:**
-1. Knoten „Einstellungen“ ausfüllen (Cloud-ID, Adresse der Jira-Seite, Projekte, Cockpit, Instanz).
-2. Zugänge anlegen und an JEDEM HTTP- und Postgres-Knoten prüfen: \`Jira (tickets-sync)\`, \`Cockpit tickets-sync\`, \`Cockpit DB tickets-sync\`.
+1. Im Cockpit unter Verwaltung → Module → Tickets → „Einrichten“: Domain des Ticketsystems, Projekte, Zielprojekt und Art neuer Tickets eintragen, dann ein Token erzeugen.
+2. Knoten „Einstellungen“ ausfüllen (Cloud-ID, Adresse der Jira-Seite, Cockpit, Instanz).
+3. Zugänge anlegen und an JEDEM HTTP- und Postgres-Knoten prüfen: \`Jira (tickets-sync)\`, \`Cockpit tickets-sync\` (das Token aus „Einrichten“), \`Cockpit DB tickets-sync\`.
 
 Einrichten und Störungen: \`docs/handbuch/betreuer/tickets.md\` im Modul-Repo.
 
@@ -157,17 +156,19 @@ export function vorlageBauen() {
   const gemeldet = wenn('$json.statusCode === 200');
   /** Knoten mit Position [Spalte, Zeile]; Zeile 0 ist oben und läuft bei Verzweigungen zuerst. @type {[string, [number, number], Record<string, unknown>][]} */
   const liste = [
-    ['Notiz', [-1, -3], { type: 'n8n-nodes-base.stickyNote', typeVersion: 1, parameters: { content: NOTIZ, width: 620, height: 380 } }],
+    ['Notiz', [-1, -3], { type: 'n8n-nodes-base.stickyNote', typeVersion: 1, parameters: { content: NOTIZ, width: 620, height: 440 } }],
     ['Alle 5 Minuten', [0, 0], { type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: 5 }] } } }],
     ['Einstellungen', [1, 0], {
       type: 'n8n-nodes-base.set',
       typeVersion: 3.4,
       parameters: { assignments: { assignments: Object.entries(EINSTELLUNGEN).map(([name, value]) => ({ id: name, name, value, type: 'string' })) }, options: {} },
     }],
-    ['Suche vorbereiten', [2, 0], codeKnoten('suche.js')],
-    ['Sperre nehmen', [3, 0], postgres('sperre-nehmen.sql', '={{ $execution.id }}')],
-    ['Sperre frei?', [4, 0], wenn('$json.frei === true')],
-    ['Jira lesen', [5, 0], suche("$('Suche vorbereiten').first().json.jql", '100', FELDER, {
+    ['Modul-Einstellungen', [2, 0], http('cockpit', { url: cockpit("'/intern/modul/einstellungen?modul=tickets'"), options: ANTWORT })],
+    ['Suche vorbereiten', [3, 0], codeKnoten('suche.js')],
+    ['Einstellungen da?', [4, 0], wenn('$json.grund === undefined')],
+    ['Sperre nehmen', [5, 0], postgres('sperre-nehmen.sql', '={{ $execution.id }}')],
+    ['Sperre frei?', [6, 0], wenn('$json.frei === true')],
+    ['Jira lesen', [7, 0], suche("$('Suche vorbereiten').first().json.jql", '100', FELDER, {
       ...ANTWORT,
       pagination: {
         pagination: {
@@ -181,56 +182,56 @@ export function vorlageBauen() {
         },
       },
     })],
-    ['Bestand lesen', [6, 0], postgres('bestand-lesen.sql', undefined, { executeOnce: true, alwaysOutputData: true })],
-    ['Abgleich', [7, 0], codeKnoten('abgleich.js')],
-    ['Tickets schreiben', [8, 0], postgres('tickets-schreiben.sql', '={{ $json.schreiben_base64 }},{{ $execution.id }}')],
+    ['Bestand lesen', [8, 0], postgres('bestand-lesen.sql', undefined, { executeOnce: true, alwaysOutputData: true })],
+    ['Abgleich', [9, 0], codeKnoten('abgleich.js')],
+    ['Tickets schreiben', [10, 0], postgres('tickets-schreiben.sql', '={{ $json.schreiben_base64 }},{{ $execution.id }}')],
 
-    ['Aufträge holen', [9, 0], { ...http('cockpit', { url: cockpit("'/intern/vorgaenge/auftraege?an=tickets'"), options: ANTWORT }), executeOnce: true }],
-    ['Reihenfolge lesen', [10, 0], postgres('reihenfolge-lesen.sql', undefined, { executeOnce: true })],
-    ['Aufträge', [10.5, 0], codeKnoten('auftraege.js')],
-    ['Annehmen', [11, 0], http('cockpit', {
+    ['Aufträge holen', [11, 0], { ...http('cockpit', { url: cockpit("'/intern/vorgaenge/auftraege?an=tickets'"), options: ANTWORT }), executeOnce: true }],
+    ['Reihenfolge lesen', [12, 0], postgres('reihenfolge-lesen.sql', undefined, { executeOnce: true })],
+    ['Aufträge', [12.5, 0], codeKnoten('auftraege.js')],
+    ['Annehmen', [13, 0], http('cockpit', {
       method: 'POST',
       // Ohne Rumpf und ohne Content-Type, sonst lehnt das Cockpit ab.
       url: cockpit("'/intern/vorgaenge/auftraege/' + $json.id + '/angenommen?modul=tickets'"),
       options: { ...ANTWORT, ...EINZELN },
     })],
-    ['Angenommen?', [12, 0], wenn('$json.statusCode === 200')],
-    ['Label suchen', [13, 0], suche(`${AUFTRAG}.jql`, '2', 'summary', { ...ANTWORT, ...EINZELN })],
-    ['Merker lesen', [14, 0], postgres('merker-lesen.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
-    ['Schritt', [15, 0], codeKnoten('schritt.js')],
-    ['Merker schreiben', [16, 0], postgres('merker-schreiben.sql', '={{ $json.merker_base64 }},{{ $execution.id }}', JE_AUFTRAG)],
-    ['Anlegen?', [17, 0], wenn("$json.auftrag_id !== undefined && $json.schritt === 'anlegen'")],
-    ['Jira anlegen', [18, -1], http('jira', { url: jira('/issue'), ...json("JSON.stringify($('Schritt').item.json.rumpf)"), options: { ...ANTWORT, ...EINZELN } })],
-    ['Angelegt?', [19, -1], wenn('$json.statusCode === 201 && Boolean($json.body && $json.body.key)')],
-    ['Schlüssel merken', [20, -2], postgres('schluessel-merken.sql', `={{ ${AUFTRAG}.id }},{{ $json.body.key }}`, JE_AUFTRAG)],
-    ['Angelegtes melden', [21, -2], http('cockpit', meldung("$('Jira anlegen').item.json.body.key"))],
-    ['Angelegtes gemeldet?', [22, -2], gemeldet],
-    ['Abgelehnt?', [20, -1], wenn(`[${ABLEHNUNGEN.join(', ')}].includes($json.statusCode)`)],
-    ['Ablehnung prüfen', [21, -1], postgres('ablehnung-pruefen.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
-    ['Noch nicht gemeldet?', [22, -1], wenn('$json.neu === true')],
-    ['Ablehnung melden', [23, -1], http('cockpit', {
+    ['Angenommen?', [14, 0], wenn('$json.statusCode === 200')],
+    ['Label suchen', [15, 0], suche(`${AUFTRAG}.jql`, '2', 'summary', { ...ANTWORT, ...EINZELN })],
+    ['Merker lesen', [16, 0], postgres('merker-lesen.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
+    ['Schritt', [17, 0], codeKnoten('schritt.js')],
+    ['Merker schreiben', [18, 0], postgres('merker-schreiben.sql', '={{ $json.merker_base64 }},{{ $execution.id }}', JE_AUFTRAG)],
+    ['Anlegen?', [19, 0], wenn("$json.auftrag_id !== undefined && $json.schritt === 'anlegen'")],
+    ['Jira anlegen', [20, -1], http('jira', { url: jira('/issue'), ...json("JSON.stringify($('Schritt').item.json.rumpf)"), options: { ...ANTWORT, ...EINZELN } })],
+    ['Angelegt?', [21, -1], wenn('$json.statusCode === 201 && Boolean($json.body && $json.body.key)')],
+    ['Schlüssel merken', [22, -2], postgres('schluessel-merken.sql', `={{ ${AUFTRAG}.id }},{{ $json.body.key }}`, JE_AUFTRAG)],
+    ['Angelegtes melden', [23, -2], http('cockpit', meldung("$('Jira anlegen').item.json.body.key"))],
+    ['Angelegtes gemeldet?', [24, -2], gemeldet],
+    ['Abgelehnt?', [22, -1], wenn(`[${ABLEHNUNGEN.join(', ')}].includes($json.statusCode)`)],
+    ['Ablehnung prüfen', [23, -1], postgres('ablehnung-pruefen.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
+    ['Noch nicht gemeldet?', [24, -1], wenn('$json.neu === true')],
+    ['Ablehnung melden', [25, -1], http('cockpit', {
       url: cockpit("'/intern/ereignis'"),
       ...json(`JSON.stringify({ schluessel: 'tickets.auftrag-gescheitert', daten: { titel: 'Jira hat das Ticket zu Auftrag ' + ${AUFTRAG}.id + ' abgelehnt (HTTP ' + $('Jira anlegen').item.json.statusCode + ')', auftrag: ${AUFTRAG}.id } })`),
       options: { ...ANTWORT, ...EINZELN },
     })],
-    ['Ablehnung angenommen?', [24, -1], wenn('$json.statusCode === 201')],
-    ['Ablehnung vermerken', [25, -1], postgres('ablehnung-vermerken.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
-    ['Gefunden?', [18, 1], wenn("$json.auftrag_id !== undefined && $json.schritt === 'melden'")],
-    ['Gefundenes melden', [21, 1], http('cockpit', meldung('$json.schluessel'))],
-    ['Gefundenes gemeldet?', [22, 1], gemeldet],
-    ['Ticket eintragen', [23, 0], postgres('ticket-eintragen.sql', `={{ $('Schritt').item.json.neu_base64 }},{{ $json.body.schluessel }}`, JE_AUFTRAG)],
+    ['Ablehnung angenommen?', [26, -1], wenn('$json.statusCode === 201')],
+    ['Ablehnung vermerken', [27, -1], postgres('ablehnung-vermerken.sql', `={{ ${AUFTRAG}.id }}`, JE_AUFTRAG)],
+    ['Gefunden?', [20, 1], wenn("$json.auftrag_id !== undefined && $json.schritt === 'melden'")],
+    ['Gefundenes melden', [23, 1], http('cockpit', meldung('$json.schluessel'))],
+    ['Gefundenes gemeldet?', [24, 1], gemeldet],
+    ['Ticket eintragen', [25, 0], postgres('ticket-eintragen.sql', `={{ $('Schritt').item.json.neu_base64 }},{{ $json.body.schluessel }}`, JE_AUFTRAG)],
 
-    ['Eingetragen?', [24, 0], wenn('$json.geschrieben !== undefined')],
-    ['Datenbankfehler', [19, 2], { type: 'n8n-nodes-base.noOp', typeVersion: 1, parameters: {} }],
+    ['Eingetragen?', [26, 0], wenn('$json.geschrieben !== undefined')],
+    ['Datenbankfehler', [21, 2], { type: 'n8n-nodes-base.noOp', typeVersion: 1, parameters: {} }],
 
-    ['Sperre freigeben', [9, 4], postgres('sperre-freigeben.sql', '={{ $execution.id }}', { alwaysOutputData: true })],
-    ['Störung', [10, 4], codeKnoten('stoerung.js')],
-    ['Störung prüfen', [11, 4], postgres('stoerung-pruefen.sql')],
-    ['Störung neu?', [12, 4], wenn('$json.neu === true')],
-    ['Störung melden', [13, 4], http('cockpit', { url: cockpit("'/intern/ereignis'"), ...json("JSON.stringify($('Störung').first().json.rumpf)"), options: ANTWORT })],
-    ['Störung angenommen?', [14, 4], wenn('$json.statusCode === 201')],
-    ['Störung vermerken', [15, 4], postgres('stoerung-vermerken.sql')],
-    ['Lauf gestört', [11, 5], { type: 'n8n-nodes-base.stopAndError', typeVersion: 1, parameters: { errorMessage: "={{ 'tickets-sync gestört: ' + $('Störung').first().json.grund }}" } }],
+    ['Sperre freigeben', [11, 4], postgres('sperre-freigeben.sql', '={{ $execution.id }}', { alwaysOutputData: true })],
+    ['Störung', [12, 4], codeKnoten('stoerung.js')],
+    ['Störung prüfen', [13, 4], postgres('stoerung-pruefen.sql', "={{ $('Störung').first().json.zeile }},{{ $('Störung').first().json.behoben }}")],
+    ['Störung neu?', [14, 4], wenn('$json.neu === true')],
+    ['Störung melden', [15, 4], http('cockpit', { url: cockpit("'/intern/ereignis'"), ...json("JSON.stringify($('Störung').first().json.rumpf)"), options: ANTWORT })],
+    ['Störung angenommen?', [16, 4], wenn('$json.statusCode === 201')],
+    ['Störung vermerken', [17, 4], postgres('stoerung-vermerken.sql', "={{ $('Störung').first().json.zeile }}")],
+    ['Lauf gestört', [13, 5], { type: 'n8n-nodes-base.stopAndError', typeVersion: 1, parameters: { errorMessage: "={{ 'tickets-sync gestört: ' + $('Störung').first().json.grund }}" } }],
   ];
   const knoten = liste.map(([name, [spalte, zeile], rest], i) => ({ name, id: `tickets-sync-${String(i + 1).padStart(2, '0')}`, position: [spalte * 220, zeile * 200], ...rest }));
 
@@ -240,8 +241,10 @@ export function vorlageBauen() {
   const jeAuftrag = (...ziele) => nach(ziele, 'Datenbankfehler');
   const connections = {
     'Alle 5 Minuten': nach('Einstellungen'),
-    Einstellungen: nach('Suche vorbereiten'),
-    'Suche vorbereiten': nach('Sperre nehmen'),
+    Einstellungen: nach('Modul-Einstellungen'),
+    'Modul-Einstellungen': nach('Suche vorbereiten'),
+    'Suche vorbereiten': nach('Einstellungen da?'),
+    'Einstellungen da?': nach('Sperre nehmen', 'Störung'),
     'Sperre nehmen': nach('Sperre frei?'),
     'Sperre frei?': nach('Jira lesen'),
     'Jira lesen': nach('Bestand lesen'),

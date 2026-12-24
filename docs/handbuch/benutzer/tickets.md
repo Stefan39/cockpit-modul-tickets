@@ -18,7 +18,8 @@ zeigt höchstens 200 Tickets. Erledigte Tickets erscheinen nicht.
 Tickets, die niemandem zugewiesen sind. „Filter aufheben“ zeigt wieder alles.
 
 Auf der Detailseite stehen Schlüssel, Projekt, Jira-Status, Zuständig, Typ, Priorität, Fälligkeit und der Link zum Ticket in
-Jira (öffnet in einem neuen Tab). Beschreibung und Kommentare speichert das Cockpit nicht.
+Jira (öffnet in einem neuen Tab). Beschreibung und Kommentare speichert das Cockpit nicht. Steht die Adresse
+nur als Text da, passt die „Domain des Ticketsystems“ in den Einstellungen nicht; das ändert Ihr Betriebs-Admin.
 
 ## Widgets auf der Übersicht
 

@@ -6,9 +6,10 @@
 import { auftraegeAuswaehlen, auftragLabel, labelJql } from '../tickets.js';
 
 /** @typedef {import('../tickets.js').Auftrag} Auftrag */
+/** @typedef {import('../tickets.js').Einstellungen} Einstellungen */
 
 export function knoten() {
-  const instanz = String($('Einstellungen').first().json.instanz);
+  const { instanz } = /** @type {Einstellungen} */ ($('Suche vorbereiten').first().json.einstellungen);
   const antwort = $('Aufträge holen').first().json;
   const body = /** @type {{ auftraege?: Auftrag[] }} */ (antwort.body ?? {});
   const auftraege = antwort.statusCode === 200 ? (body.auftraege ?? []) : [];
