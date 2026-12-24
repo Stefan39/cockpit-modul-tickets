@@ -108,7 +108,8 @@ neuer sein. Notieren Sie sich die Werte aus dem Knoten „Einstellungen“ des b
 ## Von 0.1.0 umsteigen
 
 Für eine Instanz, auf der das Modul von Hand eingerichtet wurde. Tickets und Buchführung bleiben, der Agent behält Rolle
-und Passwort; Token und Vorlage tauschen Sie danach wie unter „Von 0.2.0 aktualisieren“. `<pg>` steht für den Postgres-Dienst, `<db>` für die Datenbank des Cockpits.
+und Passwort; Token und Vorlage tauschen Sie danach wie unter „Von 0.2.0 aktualisieren“. `<pg>`
+steht für den Postgres-Dienst, `<db>` für die Datenbank des Cockpits.
 
 Bis einschließlich Schritt 4 arbeitet das alte Modul weiter, dort dürfen Sie auch aufhören. **Nach der Installation führt nur
 noch die Sicherung zurück:** `modul-einspielen` lehnt das alte Manifest dann ab.

@@ -156,7 +156,7 @@ export function vorlageBauen() {
   const gemeldet = wenn('$json.statusCode === 200');
   /** Knoten mit Position [Spalte, Zeile]; Zeile 0 ist oben und läuft bei Verzweigungen zuerst. @type {[string, [number, number], Record<string, unknown>][]} */
   const liste = [
-    ['Notiz', [-1, -3], { type: 'n8n-nodes-base.stickyNote', typeVersion: 1, parameters: { content: NOTIZ, width: 620, height: 380 } }],
+    ['Notiz', [-1, -3], { type: 'n8n-nodes-base.stickyNote', typeVersion: 1, parameters: { content: NOTIZ, width: 620, height: 440 } }],
     ['Alle 5 Minuten', [0, 0], { type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: 5 }] } } }],
     ['Einstellungen', [1, 0], {
       type: 'n8n-nodes-base.set',

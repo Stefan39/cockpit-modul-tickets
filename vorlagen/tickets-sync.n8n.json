@@ -13,7 +13,7 @@
       "parameters": {
         "content": "## Tickets-Abgleich (tickets-sync)\n\nLiest offene Jira-Tickets in das Cockpit-Modul „Tickets“ und legt für Aufträge aus dem Cockpit je ein Ticket an, alle 5 Minuten.\n\n**Vor dem Aktivieren:**\n1. Im Cockpit unter Verwaltung → Module → Tickets → „Einrichten“: Domain des Ticketsystems, Projekte, Zielprojekt und Art neuer Tickets eintragen, dann ein Token erzeugen.\n2. Knoten „Einstellungen“ ausfüllen (Cloud-ID, Adresse der Jira-Seite, Cockpit, Instanz).\n3. Zugänge anlegen und an JEDEM HTTP- und Postgres-Knoten prüfen: `Jira (tickets-sync)`, `Cockpit tickets-sync` (das Token aus „Einrichten“), `Cockpit DB tickets-sync`.\n\nEinrichten und Störungen: `docs/handbuch/betreuer/tickets.md` im Modul-Repo.\n\nDie Logik steht in den Code-Knoten und wird mit `npm run vorlage` aus dem Modul-Repo erzeugt — dort ändern, nicht hier.",
         "width": 620,
-        "height": 380
+        "height": 440
       }
     },
     {
