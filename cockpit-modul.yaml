@@ -1,18 +1,20 @@
 # yaml-language-server: $schema=node_modules/@stefan39/cockpit/schema/cockpit-modul.schema.json
 #
-# Modul „Tickets“ (COPI-260): offene Tickets im Cockpit sehen. Der Agent `tickets-sync` liest sie aus Jira in das
-# Fachschema `tickets` (`sql/tickets/`), die Views in `sql/cockpit/` zeigen sie im Cockpit. Andere Module beauftragen
-# es mit der Fähigkeit `ticket`. Felder: Modul-Manifest und Modul-Vertrag im Kern.
+# Modul „Tickets“ (COPI-260, COPI-261): offene Tickets im Cockpit sehen. Der Agent `tickets-sync` liest sie aus Jira in
+# das Fachschema `tickets` (`sql/tickets/`), die Views in `sql/views/` zeigen sie im Cockpit, seine Datenbankrechte stehen
+# in `sql/rechte.sql`. Andere Module beauftragen es mit der Fähigkeit `ticket`. Installiert wird das Repo als Paket unter
+# Verwaltung → Module. Felder: Modul-Manifest und Modul-Vertrag im Kern.
 #
-# Links führen nur auf `atlassian.net`. Wer ein anderes Ticketsystem nutzt, ändert `domains` vor dem Einspielen.
+# Links führen nur auf `atlassian.net`. Wer ein anderes Ticketsystem nutzt, ändert `domains` und `quelle` in einem eigenen
+# Fork und installiert von dort.
 manifest: 1
 kennung: tickets
 name: Tickets
-version: 0.1.0
+version: 0.2.0
 lizenz: Apache-2.0
 herausgeber: "Stefan Jacomeit"
 quelle: "git+https://github.com/Stefan39/cockpit-modul-tickets.git"
-kern: ">=2.6.0"
+kern: ">=2.8.0"
 art: fach
 gruppe:
   kennung: tickets
@@ -45,6 +47,7 @@ agenten:
     name: Tickets-Abgleich
     zweck: Liest Tickets aus Jira in das Fachschema tickets und legt Tickets für Aufträge anderer Module an.
     vorlagen: [vorlagen/tickets-sync.n8n.json]
+    datenbank: true
 ereignisse:
   - kennung: auftrag-gescheitert
     name: Ticket zu einem Auftrag nicht angelegt

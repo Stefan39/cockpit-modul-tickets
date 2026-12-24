@@ -1,21 +1,21 @@
 /**
- * Die ganze Vorlage gegen eine echte PostgreSQL (mit den Rechten der Agentenrolle aus dem Handbuch), die Agenten-API des
- * Kerns und ein nachgestelltes Jira: Abgleich, Störungen, Aufträge und jede Stelle, an der ein Lauf abbrechen kann.
+ * Die ganze Vorlage gegen eine echte PostgreSQL (angemeldet als `tickets_agent` mit dem, was die Installation vergibt), die
+ * Agenten-API des Kerns und ein nachgestelltes Jira: Abgleich, Störungen, Aufträge und jede Stelle, an der ein Lauf abbrechen kann.
  *
  * Läuft nur mit `TEST_DATABASE_URL` (Name endet auf `_test`).
  */
 import { readFileSync } from 'node:fs';
-import pg from 'pg';
+import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { cliAusfuehren } from '@stefan39/cockpit/cli/befehle';
 import { apiTokenAnlegen } from '@stefan39/cockpit/intern/token-speicher';
 import { buildApp } from '@stefan39/cockpit/server/app';
 import { testDatenbankUrl } from '@stefan39/cockpit/testen/testdatenbank';
-import { MANIFEST_DATEI, rolleAnlegen, ticket, ticketsNeuEinspielen } from './hilfen.js';
+import { ticket, ticketsLeeren } from './hilfen.js';
+import { instanzAnlegen, type Instanz } from './instanz.js';
+import { paketLesen } from './paket.js';
 import { Absturz, ausfuehren, type Anfrage, type Antwort, type Workflow } from './n8n.js';
 import { VORLAGE_DATEI } from '../scripts/vorlage-bauen.mjs';
 
-const ROLLE = 'tickets_agent';
 const SEITE = 'https://beispiel.invalid.atlassian.net';
 
 interface JiraTicket {
@@ -70,6 +70,7 @@ class Jira {
 }
 
 describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten-API des Kerns)', () => {
+  let instanz: Instanz;
   let pool: pg.Pool;
   let agent: pg.Pool;
   let app: ReturnType<typeof buildApp>;
@@ -170,23 +171,18 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
   let marke = '0';
 
   beforeAll(async () => {
-    pool = new pg.Pool({ connectionString: testDatenbankUrl });
-    await rolleAnlegen(pool, 'cockpit');
-    await rolleAnlegen(pool, ROLLE);
-    await pool.query('GRANT USAGE ON SCHEMA cockpit TO cockpit');
-    agent = new pg.Pool({ connectionString: testDatenbankUrl, options: `-c role=${ROLLE}` });
+    instanz = await instanzAnlegen(testDatenbankUrl ?? '');
+    pool = instanz.pool;
+    expect(await instanz.installieren(paketLesen())).toEqual({ ok: true });
+    agent = await instanz.agentZugang();
     await pool.query(`INSERT INTO cockpit."user" (id, name, email, "emailVerified", rolle) VALUES ('konto-ablauf', 'Erika Beispiel', 'ablauf@demo.invalid', true, 'betriebs_admin') ON CONFLICT (id) DO NOTHING`);
     app = buildApp({ nodeEnv: 'test' }, { pool });
     await app.ready();
-    token = (await apiTokenAnlegen(pool, { name: `tickets-sync-${String(process.pid)}`, scopes: ['vorgang_lesen', 'modul_schreiben'] })).token;
+    token = (await apiTokenAnlegen(pool, { name: `tickets-sync-${String(process.pid)}-${String(Date.now())}`, scopes: ['vorgang_lesen', 'modul_schreiben'] })).token;
   });
 
   beforeEach(async () => {
-    await ticketsNeuEinspielen(pool);
-    const handbuch = readFileSync('docs/handbuch/betreuer/tickets.md', 'utf8');
-    for (const grant of handbuch.split('\n').filter((z) => z.startsWith('GRANT ') && z.includes(`TO ${ROLLE};`))) {
-      await pool.query(grant);
-    }
+    await ticketsLeeren(pool);
     // Aufträge früherer Tests: nur in der Testdatenbank und nur so zu entfernen (die Tabelle lehnt Löschen ab).
     const client = await pool.connect();
     try {
@@ -197,15 +193,6 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
     } finally {
       client.release();
     }
-    lauf += 1;
-    const code = await cliAusfuehren(['modul-einspielen', '--herkunft', `ablauf@${String(process.pid)}-${String(lauf)}:cockpit-modul.yaml`], {
-      pool,
-      basisUrl: 'https://cockpit.example',
-      ausgabe: () => undefined,
-      fehlerausgabe: () => undefined,
-      eingabeLesen: () => Promise.resolve(readFileSync(MANIFEST_DATEI, 'utf8')),
-    });
-    expect(code).toBe(0);
     marke = (await pool.query<{ id: string }>('SELECT coalesce(max(id), 0)::text AS id FROM cockpit.ereignis')).rows[0]?.id ?? '0';
     jira = new Jira();
     cockpit = () => undefined;
@@ -226,8 +213,7 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
 
   afterAll(async () => {
     await app.close();
-    await agent.end();
-    await pool.end();
+    await instanz.abbauen();
   });
 
   describe('Abgleich', () => {

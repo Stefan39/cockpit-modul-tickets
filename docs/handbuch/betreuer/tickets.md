@@ -1,10 +1,16 @@
 # Modul „Tickets“ einrichten (Betreuer)
 
-Voraussetzung: Cockpit **2.6.0** oder neuer (`kern: ">=2.6.0"` im Manifest). Das Cockpit spielt weder Fachmigrationen noch
-Views ein und schreibt nie in `tickets.*`: das tut der Einrichter, die Daten schreibt der Agent.
+Voraussetzung: Cockpit **2.8.0** oder neuer (`kern: ">=2.8.0"` im Manifest) mit eingerichtetem
+[Installer](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#installer-einrichten-freiwillig).
+Der Installer legt Schema, Tabellen, Views und Datenbankrollen an; die Daten schreibt der Agent. Das Cockpit selbst
+schreibt nie in `tickets.*`.
 
 Der Agent `tickets-sync` ist ein n8n-Workflow (`vorlagen/tickets-sync.n8n.json`, unten „Abgleich“). Ohne ihn bleibt die
 Liste leer und Aufträge bleiben offen.
+
+Von Hand eingerichtet (Version 0.1.0)? Dann weiter bei [„Von 0.1.0 umsteigen“](#von-010-umsteigen). Das Einrichten ohne
+Installer beschreibt nur noch
+[der Stand 0.1.0](https://github.com/Stefan39/cockpit-modul-tickets/blob/31e48f1/docs/handbuch/betreuer/tickets.md).
 
 ## Aufbau
 
@@ -12,9 +18,10 @@ Liste leer und Aufträge bleiben offen.
 | --- | --- | --- |
 | Fachschema `tickets` (Tabelle `ticket`, Buchführung `_migration`) | `sql/tickets/0001_ticket.sql` | der Agent `tickets-sync` |
 | Buchführung des Agenten (`sperre`, `auftrag`) | `sql/tickets/0002_abgleich.sql` | der Agent `tickets-sync` |
+| Rechte der Rolle `tickets_agent` | `sql/rechte.sql` | – |
 | n8n-Vorlage | `vorlagen/tickets-sync.n8n.json` (erzeugt aus `vorlagen/tickets.js`, `knoten/`, `sql/`) | – |
-| Modul-View | `sql/cockpit/v_modul_tickets_ticket.sql` | niemand |
-| Widget-Views | `sql/cockpit/v_modul_tickets_widget_meine.sql`, `…_status.sql` | niemand |
+| Modul-View | `sql/views/v_modul_tickets_ticket.sql` | niemand |
+| Widget-Views | `sql/views/v_modul_tickets_widget_meine.sql`, `…_status.sql` | niemand |
 | Manifest | `cockpit-modul.yaml` | – |
 | Demo-Daten | `demo/tickets.sql` | nur für eine Demo-Instanz |
 
@@ -28,37 +35,41 @@ Liste leer und Aufträge bleiben offen.
 
 ## Links
 
-Erlaubt sind nur `https`-Adressen unter `atlassian.net`. Liegt Ihr Ticketsystem woanders, ändern Sie `domains` bei der Spalte
-`link` im Manifest **vor** dem Einspielen; sonst steht die Adresse nur als Text da.
+Erlaubt sind nur `https`-Adressen unter `atlassian.net`; alles andere steht nur als Text da. Liegt Ihr Ticketsystem
+woanders, lässt sich das nicht mehr vor dem Installieren aus diesem Repo ändern. Sie brauchen ein eigenes Repo:
+
+1. Dieses Repo auf github.com forken (öffentlich).
+2. In `cockpit-modul.yaml` bei der Spalte `link` die `domains` ändern und `quelle` auf den Fork setzen
+   (`git+https://github.com/<besitzer>/<repo>.git`).
+3. Den Stand mit `v<version>` taggen (gleich der `version` im Manifest) und den Fork installieren.
+
+Ein Fork ist eine **fremde Quelle**: Installieren darf ihn nur ein Betriebs-Admin (auf der Betreiber-Instanz auch der
+Betreuer), mit dem Häkchen „Ich vertraue dieser Quelle“. Neue Versionen aus diesem Repo übernehmen Sie selbst in den Fork.
 
 ## Einrichten
 
-Reihenfolge wie bei jedem Fachmodul: Fachmigration → Rolle → Views → Manifest. `<pg>` steht für den Postgres-Dienst, `<db>`
-für die Datenbank des Cockpits.
+### 1. Installieren
 
-### 1. Fachmigration
+Eine Sicherung der Datenbank anlegen, dann im Cockpit unter **Verwaltung → Module → Modul hinzufügen**:
 
-In Nummernfolge, jede Datei genau einmal (eine schon gebuchte bricht mit „schon eingespielt“ ab); die Herkunft kommt über
-`PGOPTIONS` in die Buchführung `tickets._migration`:
+| Feld | Wert |
+| --- | --- |
+| Adresse | `https://github.com/Stefan39/cockpit-modul-tickets` |
+| Version | `0.2.0` |
+
+**Paket prüfen**, dann **Installation beantragen**. Wer freigibt, steht im
+[Admin-Handbuch des Cockpits](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/admin/module.md). Spätere
+Versionen installieren Sie genauso; das Passwort des Agenten bleibt dabei.
+
+### 2. Zugänge für den Agenten
+
+Das Passwort der Datenbankrolle `tickets_agent` (sie schreibt nur in `tickets`, kein `DELETE`, nichts in `cockpit`):
 
 ```bash
-for f in 0001_ticket 0002_abgleich; do
-  docker compose exec -T -e PGOPTIONS="-c fach.herkunft=cockpit-modul-tickets@<commit>:tickets/$f.sql" <pg> \
-    psql -U postgres -v ON_ERROR_STOP=1 -d <db> < sql/tickets/$f.sql
-done
+docker compose exec cockpit-installer node dist/cli/index.js agent-zugang tickets
 ```
 
-### 2. Rolle für den Agenten
-
-Der Agent schreibt nur in `tickets`, nie in `cockpit`. Eine eigene Rolle, angelegt vom Einrichter (nicht von der Migration):
-
-```sql
-CREATE ROLE tickets_agent LOGIN PASSWORD '<aus dem Passwortspeicher>';
-GRANT USAGE ON SCHEMA tickets TO tickets_agent;
-GRANT SELECT, INSERT, UPDATE ON tickets.ticket, tickets.sperre, tickets.auftrag TO tickets_agent;
-GRANT SELECT ON tickets._migration TO tickets_agent;
--- kein DELETE (die Tabellen lehnen es ohnehin ab), kein Recht auf cockpit.*, kein CREATE
-```
+Es erscheint einmal; jeder weitere Aufruf ersetzt es.
 
 Mit dem Cockpit spricht der Agent nur über die Agenten-API: ein Token mit `vorgang_lesen` (Aufträge lesen) und
 `modul_schreiben` (Aufträge annehmen und erledigen, Ereignisse auslösen):
@@ -67,28 +78,81 @@ Mit dem Cockpit spricht der Agent nur über die Agenten-API: ein Token mit `vorg
 docker compose exec cockpit node dist/cli/index.js api-token-erzeugen --name tickets-sync --scope vorgang_lesen --scope modul_schreiben
 ```
 
-Den Token legt der Einrichter beim Agenten ab, nie im Repo.
+Passwort und Token legt der Einrichter beim Agenten ab, nie im Repo.
 
-### 3. Views
+## Von 0.1.0 umsteigen
+
+Für eine Instanz, auf der das Modul von Hand eingerichtet wurde. Tickets und Buchführung bleiben, der Agent behält Rolle
+und Passwort, in n8n ändert sich nichts. `<pg>` steht für den Postgres-Dienst, `<db>` für die Datenbank des Cockpits.
+
+Bis einschließlich Schritt 4 arbeitet das alte Modul weiter, dort dürfen Sie auch aufhören. **Nach der Installation führt nur
+noch die Sicherung zurück:** `modul-einspielen` lehnt das alte Manifest dann ab.
+
+1. Cockpit auf 2.8.0 oder neuer bringen und den
+   [Installer einrichten](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#installer-einrichten-freiwillig).
+2. Den Workflow in n8n deaktivieren **und warten, bis keine Ausführung mehr läuft** (höchstens 10 Minuten; das Deaktivieren
+   beendet eine laufende nicht). Die Übergabe in Schritt 4 wartet auf jede offene Transaktion an den Tabellen.
+3. **Sicherung** der Datenbank anlegen, samt Rollen:
+   [Sicherung und Wiederherstellung](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/sicherung.md).
+4. Das vorhandene Schema an den Installer übergeben. Das SQL erzeugt der Container `cockpit-installer`, denn nur er kennt die
+   Rollennamen Ihrer Instanz:
+
+   ```bash
+   docker compose run --rm --no-deps -T cockpit-installer node dist/cli/index.js installer-sql --schema tickets > installer.sql
+   docker compose cp installer.sql <pg>:/tmp/installer.sql
+   docker compose exec <pg> psql -U postgres -d <db>
+   ```
+
+   In `psql`, mit den Passwörtern aus der `.env` der Instanz (die Datei setzt sie neu); bei eigenen Rollennamen nennt sie der
+   Kopf der Datei:
+
+   ```
+   \set ON_ERROR_STOP on
+   \prompt 'Passwort für cockpit_installer: ' installer_passwort
+   \prompt 'Passwort für cockpit_leser: ' leser_passwort
+   \i /tmp/installer.sql
+   \q
+   ```
+
+   Danach die Datei an beiden Orten entfernen:
+
+   ```bash
+   docker compose exec <pg> rm /tmp/installer.sql
+   rm installer.sql
+   ```
+
+   In Coolify gelten die Befehle aus
+   [Ersteinrichtung, Schritte 2 und 3](https://github.com/Stefan39/cockpit/blob/main/docs/handbuch/betreuer/ersteinrichtung.md#2-das-sql-f%C3%BCr-die-rollen-erzeugen), mit
+   `--schema tickets` am Ende. Ohne diese Übergabe lehnt der Installer die Installation ab.
+5. Version 0.2.0 installieren wie oben unter „Installieren“.
+6. Liste und Widgets prüfen, den Workflow wieder aktivieren. `agent-zugang` ist nicht nötig (es ersetzte das Passwort).
+7. **Alte Views entfernen.** Die drei Views im Schema `cockpit` bleiben nach dem Umstieg stehen und stören nicht. Sie hängen
+   aber an den Tabellen: eine spätere Version, die den Typ einer Spalte ändert, scheitert, solange es sie gibt. Wenn das
+   Modul läuft, als Superuser:
+
+   ```bash
+   docker compose exec -T <pg> psql -U postgres -v ON_ERROR_STOP=1 -d <db> -c \
+     "DROP VIEW cockpit.v_modul_tickets_ticket, cockpit.v_modul_tickets_widget_meine, cockpit.v_modul_tickets_widget_status;"
+   ```
+
+8. Freiwillig: Die Rolle `cockpit` hat danach noch die Leserechte aus 0.1.0 am Schema `tickets`, die niemand mehr braucht.
+   Entziehen, erst nach Schritt 7:
+
+   ```bash
+   docker compose exec -T <pg> psql -U postgres -v ON_ERROR_STOP=1 -d <db> <<'SQL'
+   REVOKE ALL ON tickets.ticket, tickets._migration FROM cockpit;
+   REVOKE ALL ON FUNCTION tickets.heute(timestamptz) FROM cockpit;
+   REVOKE ALL ON SCHEMA tickets FROM cockpit;
+   SQL
+   ```
+
+**Mit geänderten `domains` (Fork):** Haben Sie `domains` in Ihrem Manifest geändert, installieren Sie nicht aus diesem
+Repo (die Änderung ginge verloren), sondern aus einem eigenen Fork (oben unter „Links“). Der Installer ersetzt nur ein Modul mit derselben `quelle`. Setzen Sie deshalb vor
+Schritt 5 in Ihrem eingespielten Manifest (Stand 0.1.0) `quelle` auf den Fork und spielen Sie es noch einmal ein:
 
 ```bash
-for v in v_modul_tickets_ticket v_modul_tickets_widget_meine v_modul_tickets_widget_status; do
-  docker compose exec -T <pg> psql -U postgres -v ON_ERROR_STOP=1 -d <db> < sql/cockpit/$v.sql
-done
+docker compose exec -T cockpit node dist/cli/index.js modul-einspielen < cockpit-modul.yaml
 ```
-
-Jede Datei übergibt ihre View am Ende der Rolle `cockpit`.
-
-### 4. Manifest
-
-```bash
-docker compose exec -T cockpit node dist/cli/index.js modul-einspielen \
-  --herkunft "cockpit-modul-tickets@<commit>:cockpit-modul.yaml" < cockpit-modul.yaml
-docker compose exec cockpit node dist/cli/index.js module-auflisten
-```
-
-`modul-einspielen` prüft Schema und Kernversion, dass `tickets` mindestens bis 0002 eingespielt ist, und die Modul-View gegen
-den Vertrag. Die Widget-Views prüft der Kern erst beim Lesen.
 
 ## Abgleich (n8n-Vorlage `tickets-sync`)
 
@@ -139,7 +203,7 @@ erprobt. Ältere Versionen sind nicht geprüft.
    | --- | --- | --- |
    | `Jira (tickets-sync)` | Basic Auth | Benutzer: E-Mail des Jira-Kontos, Passwort: der API-Token |
    | `Cockpit tickets-sync` | Header Auth | Name `Authorization`, Wert `Bearer <cpk_…>` aus `api-token-erzeugen` (oben) |
-   | `Cockpit DB tickets-sync` | Postgres | die Rolle `tickets_agent` (oben), Datenbank des Cockpits |
+   | `Cockpit DB tickets-sync` | Postgres | die Rolle `tickets_agent` mit dem Passwort aus `agent-zugang` (oben), Datenbank des Cockpits |
 
 2. **Importieren:** n8n → Workflows → Import from File → `vorlagen/tickets-sync.n8n.json`. Er ist inaktiv. **Danach JEDEN
    HTTP- und Postgres-Knoten öffnen und den Zugang prüfen.** n8n ordnet die Zugänge beim Import nicht zuverlässig über den
@@ -182,7 +246,7 @@ erprobt. Ältere Versionen sind nicht geprüft.
 | `Lesen aus Jira (keine Treffer bei offenem Bestand)` | Jira liefert gar nichts, obwohl offene Tickets da sind: Recht des Kontos und `leseProjekte` prüfen. Sind wirklich alle erledigt, siehe unten |
 | `Lesen aus Jira (nicht alle Seiten gelesen)` | mehr als 5.000 offene Tickets: Leseprojekte einschränken |
 | `Aufträge holen`, `Auftrag annehmen`, `Rückmeldung an das Cockpit` | Cockpit-Token oder -Adresse prüfen; bei `HTTP 422` an der Rückmeldung passt `jiraSeite` nicht zu den Domains des Auftrags |
-| `Datenbank bei einem Auftrag` | die Ausführung in n8n zeigt den Fehler im Postgres-Knoten; meist Rechte der Rolle oder fehlende Fachmigration 0002 |
+| `Datenbank bei einem Auftrag` | die Ausführung in n8n zeigt den Fehler im Postgres-Knoten; meist Rechte der Rolle: die Version noch einmal installieren stellt sie wieder her |
 | `Anlegen in Jira (…)` | Jira hat nicht sicher geantwortet; der Agent sucht zuerst nach dem Ticket und legt frühestens 10 Minuten später erneut an |
 
 Fehler der Datenbank beim Abgleich selbst beenden die Ausführung in n8n ohne Ereignis; der nächste Lauf nach Ablauf der Sperre macht weiter.

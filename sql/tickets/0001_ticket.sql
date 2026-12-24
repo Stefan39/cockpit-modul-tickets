@@ -1,18 +1,16 @@
 -- Modul „Tickets“, Fachmigration 0001 (COPI-260): die Tickets, wie sie der Agent `tickets-sync` aus dem Ticketsystem
 -- abgleicht. Eine Zeile ist der Stand beim letzten Abgleich; Beschreibung und Kommentare werden nicht gespeichert. Die
--- Views in `sql/cockpit/` lesen daraus.
+-- Views in `sql/views/` lesen daraus.
 --
--- **Wer schreibt:** nur der Agent (eigene Rolle mit Schreibrecht auf `tickets`, siehe Handbuch Betreuer). Das Cockpit
--- schreibt keine Fachtabellen, seine Rolle bekommt nur Leserechte.
+-- **Wer schreibt:** nur der Agent (Rolle `tickets_agent`, Rechte in `sql/rechte.sql`). Das Cockpit schreibt keine
+-- Fachtabellen, es liest nur die Views.
 --
 -- **Nie löschen:** Erledigte Tickets bekommen `status_kategorie = 'erledigt'`; `geloescht_am`/`geloescht_von` markieren
 -- Zeilen, die gar nicht mehr erscheinen sollen.
 --
--- Voraussetzung: die Rolle `cockpit` (die des Cockpits, `docs/installation.md` im Kern). Fehlt sie, scheitert die Datei am
--- GRANT und rollt ganz zurück.
+-- Das Schema `tickets` legt der Installer vorher an. Auf einer Instanz, auf der die Datei schon gebucht ist, läuft sie
+-- nicht noch einmal.
 BEGIN;
-
-CREATE SCHEMA IF NOT EXISTS tickets;
 
 CREATE OR REPLACE FUNCTION tickets.nie_loeschen()
 RETURNS trigger
@@ -85,11 +83,6 @@ CREATE INDEX ticket_offen ON tickets.ticket (faellig_am) WHERE geloescht_am IS N
 
 CREATE TRIGGER ticket_nie_loeschen BEFORE DELETE ON tickets.ticket
     FOR EACH ROW EXECUTE FUNCTION tickets.nie_loeschen();
-
--- Die Rolle des Cockpits liest, schreibt nie (die Views gehören ihr und lesen mit ihren Rechten).
-GRANT USAGE ON SCHEMA tickets TO cockpit;
-GRANT SELECT ON tickets.ticket, tickets._migration TO cockpit;
-GRANT EXECUTE ON FUNCTION tickets.heute(timestamptz) TO cockpit;
 
 INSERT INTO tickets._migration (version, herkunft)
 VALUES (1, coalesce(nullif(current_setting('fach.herkunft', true), ''), 'unbekannt'));

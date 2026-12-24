@@ -8,9 +8,11 @@ export default defineConfig({
     // Kern-Migrationen. Der Kern kommt teils als TypeScript-Quelle (`testen/*`) und muss von Vitest übersetzt werden.
     globalSetup: ['node_modules/@stefan39/cockpit/test/global-setup.ts'],
     server: { deps: { inline: [/@stefan39\/cockpit/] } },
-    fileParallelism: true,
-    maxWorkers: 2,
+    // Die Datenbank-Tests legen Rollen mit festen Namen an (`tickets_modul`, `tickets_agent`), und Rollen gelten für den
+    // ganzen Server: eine Datei nach der anderen.
+    fileParallelism: false,
+    maxWorkers: 1,
     testTimeout: 15_000,
-    hookTimeout: 30_000,
+    hookTimeout: 60_000,
   },
 });

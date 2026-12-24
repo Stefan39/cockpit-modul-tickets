@@ -1,43 +1,18 @@
 /**
- * Gemeinsame Hilfen der Datenbank-Tests: Fachschema `tickets` frisch einspielen, Views anlegen, Tickets schreiben. Kein
- * Testfall.
- *
- * **Rolle `cockpit`:** Die Fachmigration gibt ihr Leserechte, die Views gehören ihr (wie auf einer Instanz).
+ * Gemeinsame Hilfen der Tests: Dateinamen, Kernversion, Tickets schreiben. Kein Testfall. Installiert wird in
+ * `instanz.ts`.
  */
 import { readFileSync } from 'node:fs';
 import type pg from 'pg';
-import { fachMigrationenEinspielen } from '@stefan39/cockpit/testen/fach-migrationen';
 
 export const MANIFEST_DATEI = 'cockpit-modul.yaml';
-export const FACH_ORDNER = 'sql/tickets';
-export const VIEW_DATEIEN = [
-  'sql/cockpit/v_modul_tickets_ticket.sql',
-  'sql/cockpit/v_modul_tickets_widget_meine.sql',
-  'sql/cockpit/v_modul_tickets_widget_status.sql',
-] as const;
 export const DEMO_DATEI = 'demo/tickets.sql';
 
 export const KERN_VERSION = (JSON.parse(readFileSync('node_modules/@stefan39/cockpit/package.json', 'utf8')) as { version: string }).version;
 
-/** Legt die Rolle an, falls sie fehlt (Cluster-weit, gleichzeitige Worker eingeschlossen). */
-export async function rolleAnlegen(pool: pg.Pool, name: 'cockpit' | 'tickets_agent'): Promise<void> {
-  await pool.query(`DO $$
-    BEGIN
-      CREATE ROLE ${name} NOLOGIN;
-    EXCEPTION WHEN duplicate_object OR unique_violation THEN
-      NULL;
-    END;
-  $$`);
-}
-
-/** Entfernt Views und Schema `tickets` (nur in der Testdatenbank), spielt die Fachmigrationen und die Views neu ein. */
-export async function ticketsNeuEinspielen(pool: pg.Pool): Promise<void> {
-  await pool.query('DROP VIEW IF EXISTS cockpit.v_modul_tickets_ticket, cockpit.v_modul_tickets_widget_meine, cockpit.v_modul_tickets_widget_status');
-  await pool.query('DROP SCHEMA IF EXISTS tickets CASCADE');
-  await fachMigrationenEinspielen(pool, FACH_ORDNER, 'test');
-  for (const datei of VIEW_DATEIEN) {
-    await pool.query(readFileSync(datei, 'utf8'));
-  }
+/** Leert die Fachtabellen (nur in der Testdatenbank; die Löschsperre gilt für DELETE, nicht für TRUNCATE). */
+export async function ticketsLeeren(pool: pg.Pool): Promise<void> {
+  await pool.query('TRUNCATE tickets.ticket, tickets.sperre, tickets.auftrag');
 }
 
 export interface TicketWunsch {
