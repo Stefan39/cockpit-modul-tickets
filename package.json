@@ -1,0 +1,41 @@
+{
+  "name": "cockpit-modul-tickets",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offenes Cockpit-Modul „Tickets“: offene Tickets aus Jira im Cockpit sehen.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Stefan39/cockpit-modul-tickets.git"
+  },
+  "homepage": "https://github.com/Stefan39/cockpit-modul-tickets#readme",
+  "bugs": {
+    "url": "https://github.com/Stefan39/cockpit-modul-tickets/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24 <27"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "vorlage": "node scripts/vorlage-bauen.mjs",
+    "secretscan": "sh scripts/secret-scan.sh"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@stefan39/cockpit": "github:Stefan39/cockpit#v2.6.0",
+    "@types/node": "^26.0.0",
+    "@types/pg": "^8.11.10",
+    "@types/semver": "^7.8.0",
+    "eslint": "^10.0.0",
+    "pg": "^8.13.1",
+    "semver": "^7.8.6",
+    "tsx": "^4.19.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.20.0",
+    "vitest": "^5.0.1",
+    "yaml": "^2.9.1"
+  }
+}

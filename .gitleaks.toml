@@ -1,0 +1,6 @@
+# Secret-Scan: Standardregeln von gitleaks. Aufruf: `npm run secretscan` (Skript `scripts/secret-scan.sh`), in der CI als
+# Schritt der Prüfung. Neue Ausnahmen nur mit Begründung, je Datei, nie als Verzeichnis oder Muster über alles.
+title = "cockpit-modul-tickets"
+
+[extend]
+useDefault = true
