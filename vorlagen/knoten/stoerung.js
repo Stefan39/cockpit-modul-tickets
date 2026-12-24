@@ -35,16 +35,19 @@ function datenbankFehler() {
   return fehlt || $('Datenbankfehler').isExecuted ? 'Datenbank bei einem Auftrag' : null;
 }
 
-/** @param {string} titel @param {string} grund @param {string} zeile Zeile in `tickets.sperre` */
-function meldung(titel, grund, zeile) {
-  return [{ json: { rumpf: { schluessel: 'tickets.abgleich-gestoert', daten: { titel } }, grund, zeile } }];
+/**
+ * `behoben` ist `-`, wenn sich keine Meldung erledigt hat: n8n lässt leere Parameter weg.
+ * @param {string} titel @param {string} grund @param {string} zeile Zeile in `tickets.sperre` @param {string} [behoben]
+ */
+function meldung(titel, grund, zeile, behoben = '-') {
+  return [{ json: { rumpf: { schluessel: 'tickets.abgleich-gestoert', daten: { titel } }, grund, zeile, behoben } }];
 }
 
 export function knoten() {
   const vorbereitet = $('Suche vorbereiten').first().json;
   if (typeof vorbereitet.grund === 'string') {
-    const { titel, grund, zeile } = /** @type {Abbruch} */ (/** @type {unknown} */ (vorbereitet));
-    return meldung(titel, grund, zeile);
+    const { titel, grund, zeile, behoben } = /** @type {Abbruch} */ (/** @type {unknown} */ (vorbereitet));
+    return meldung(titel, grund, zeile, behoben);
   }
   const lesen = $('Abgleich').first().json.fehler;
   const fehler =

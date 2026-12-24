@@ -40,6 +40,11 @@ Klickbar sind nur `https`-Adressen unter der **Domain des Ticketsystems** (Einst
 `atlassian.net`, Subdomains gelten mit); alles andere steht nur als Text da. Liegt Ihr Jira unter einer eigenen Domain, tragen
 Sie diese dort ein, etwa `jira.beispiel.example`. Ein Fork ist dafür nicht mehr nötig.
 
+**Diese drei müssen zusammenpassen:** `jiraSeite` im Workflow (daraus entstehen alle Links), die Domain des Ticketsystems
+beim Modul „Tickets“ und die Domain in **jedem Modul, das Tickets beauftragt** (etwa „Wissen“, dort eine eigene Einstellung).
+Ein Auftrag behält die Domain, die beim Klick im beauftragenden Modul galt. Passt `jiraSeite` nicht dazu, entsteht das Ticket
+in Jira, aber der Auftrag bleibt „In Arbeit“ (siehe [Störungen](#störungen), `HTTP 422`).
+
 ## Einrichten
 
 ### 1. Installieren
@@ -94,6 +99,8 @@ neuer sein. Notieren Sie sich die Werte aus dem Knoten „Einstellungen“ des b
    „Projekt für neue Tickets“, `vorgangstyp` „Art neuer Tickets“. **Tragen Sie alle bisherigen Projekte ein:** Tickets eines
    fehlenden Projekts gelten nach dem nächsten Lauf als erledigt.
 4. **Token erzeugen** auf derselben Seite und in n8n im Zugang `Cockpit tickets-sync` eintragen (Wert `Bearer <cpk_…>`).
+   Erzeugen darf es der Betriebs-Admin, die Betreuung nur mit seiner Freigabe „Lesen und entscheiden“; die Anmeldung darf
+   höchstens 15 Minuten alt sein.
 5. **Neue Vorlage importieren** (auf derselben Seite herunterladen, in n8n „Import from File“) und im Knoten „Einstellungen“
    `cloudId`, `jiraSeite`, `cockpitUrl` und `instanz` wie bisher ausfüllen. **`instanz` genau wie vorher**, sonst findet der
    Agent die Tickets offener Aufträge nicht wieder.
@@ -200,7 +207,11 @@ dann für alle suchen, dann alle anlegen):
    fehlende anlegen → melden → eintragen.
 4. Sperre freigeben; war etwas gestört, das Ereignis „Abgleich mit Jira gestört“ (höchstens einmal am Tag) und die
    Ausführung in n8n als gescheitert beenden. Was im Cockpit zu beheben ist (fehlende Werte, Token, Modul), zählt getrennt:
-   Ist es behoben und tritt wieder auf, kommt die Meldung auch am selben Tag wieder.
+   Token und Einstellungen (dazu ein inaktives Modul) melden je für sich; hatte dazwischen ein Lauf beides in Ordnung, meldet
+   ein neuer Fehler auch am selben Tag wieder. Bleibt es dazwischen bei einem Fehler derselben Art (etwa ein Feld ergänzt, ein
+   anderes fehlt noch), kommt keine zweite Meldung; was aktuell fehlt, steht in n8n. Sind die Einstellungen lesbar, gilt das
+   Token als behoben. Störungen beim Abrufen der Einstellungen (keine Antwort, `HTTP 5xx`) und bei Jira melden je höchstens
+   einmal am Tag.
 
 Der Workflow ruft in Jira nur zwei Dinge auf: die Suche (`GET /search/jql`) und das Anlegen (`POST /issue`).
 
@@ -253,7 +264,7 @@ erprobt. Ältere Versionen sind nicht geprüft.
    | Feld | Inhalt |
    | --- | --- |
    | `cloudId` | Cloud-ID der Jira-Instanz |
-   | `jiraSeite` | `https://<instanz>.atlassian.net`, für die Links |
+   | `jiraSeite` | `https://<instanz>.atlassian.net`, für die Links; muss zur Domain des Ticketsystems hier und in jedem beauftragenden Modul passen (siehe [Links](#links)) |
    | `cockpitUrl` | Adresse des Cockpits ohne `/` am Ende, oder `http://cockpit:3000` im selben Docker-Netz |
    | `instanz` | Kurzname dieser Cockpit-Instanz, etwa das Kürzel; Teil des Labels. Teilen sich mehrere Instanzen ein Jira-Projekt, muss er je Instanz verschieden sein. Später nicht ändern. |
 
@@ -280,7 +291,9 @@ erprobt. Ältere Versionen sind nicht geprüft.
 | `Lesen aus Jira (Warnung von Jira)` oder `(Antwort gekürzt)` | die Antwort in der n8n-Ausführung ansehen, meist ein Projekt in den Einstellungen; nichts wird als erledigt markiert |
 | `Lesen aus Jira (keine Treffer bei offenem Bestand)` | Jira liefert gar nichts, obwohl offene Tickets da sind: Recht des Kontos und „Projekte zum Anzeigen“ prüfen. Sind wirklich alle erledigt, siehe unten |
 | `Lesen aus Jira (nicht alle Seiten gelesen)` | mehr als 5.000 offene Tickets: weniger Projekte anzeigen |
-| `Aufträge holen`, `Auftrag annehmen`, `Rückmeldung an das Cockpit` | Cockpit-Token oder -Adresse prüfen; bei `HTTP 422` an der Rückmeldung passt `jiraSeite` nicht zur Domain des Ticketsystems, die beim beauftragenden Modul unter „Einrichten“ stand |
+| `Aufträge holen`, `Auftrag annehmen`, `Rückmeldung an das Cockpit` | Cockpit-Token oder -Adresse prüfen; bei `HTTP 422` an der Rückmeldung siehe die nächste Zeile |
+| `Rückmeldung an das Cockpit (HTTP 422)` | `jiraSeite` liegt nicht unter der Domain, die beim Klick im beauftragenden Modul galt. Das Ticket gibt es schon, es entsteht kein zweites. Geänderte Einstellungen gelten nur für neue Aufträge. Für den hängenden: `jiraSeite` für einen Lauf auf eine Adresse unter der damaligen Domain setzen (Jira Cloud: `https://<instanz>.atlassian.net`), nach dem Lauf zurücksetzen. Der Auftrag behält diesen Link; die Liste hat nach dem nächsten Lauf wieder die gewohnten |
+| Links stehen nur als Text da | `jiraSeite` liegt nicht unter der Domain des Ticketsystems (Einrichten beim Modul „Tickets“): eines von beiden anpassen |
 | `Datenbank bei einem Auftrag` | die Ausführung in n8n zeigt den Fehler im Postgres-Knoten; meist Rechte der Rolle: die Version noch einmal installieren stellt sie wieder her |
 | `Anlegen in Jira (…)` | Jira hat nicht sicher geantwortet; der Agent sucht zuerst nach dem Ticket und legt frühestens 10 Minuten später erneut an |
 

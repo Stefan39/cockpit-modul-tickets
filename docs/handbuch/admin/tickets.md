@@ -18,7 +18,7 @@ nichts ab und meldet, welche.
 
 | Feld | Was Sie eintragen | Beispiel |
 | --- | --- | --- |
-| Domain des Ticketsystems | Wohin die Links führen dürfen: nur die Domain, ohne `https://`; mehrere durch Komma. Ab Werk `atlassian.net` und für Jira in der Cloud richtig. | `atlassian.net` |
+| Domain des Ticketsystems | Wohin die Links führen dürfen: nur die Domain, ohne `https://`; mehrere durch Komma. Ab Werk `atlassian.net` und für Jira in der Cloud richtig. Muss zur Adresse passen, die die Betreuung im Abgleich hinterlegt (`jiraSeite`), und zur gleichen Einstellung in jedem Modul, das Tickets beauftragt (etwa „Wissen“). | `atlassian.net` |
 | Projekte zum Anzeigen | Die Kürzel der Jira-Projekte, deren offene Tickets hier erscheinen, durch Komma getrennt. Das Kürzel steht vor der Ticketnummer: bei `SHOP-12` ist es `SHOP`. | `SHOP, INT` |
 | Projekt für neue Tickets | Das eine Kürzel, in dem Aufträge aus dem Cockpit als Ticket entstehen. Es wird immer mit angezeigt. | `SHOP` |
 | Art neuer Tickets | Der Name der Vorgangsart in diesem Projekt, so wie er in Jira heißt. | `Aufgabe` oder `Task` |
@@ -36,7 +36,7 @@ Tickets, auch die anderer. Welche Projekte abgeglichen werden, legt fest, wer di
 | Ereignis | Schwere | Bedeutung |
 | --- | --- | --- |
 | Ticket zu einem Auftrag nicht angelegt | Störung | Ein anderes Modul hat ein Ticket beauftragt, Jira hat es abgelehnt. Der Auftrag bleibt „In Arbeit“; der Agent versucht es weiter, bis die Ursache behoben ist. Gemeldet je Auftrag höchstens einmal am Tag. |
-| Abgleich mit Jira gestört | Störung | Eine Einstellung fehlt (die Meldung nennt sie), das Token passt nicht, oder Jira oder das Cockpit hat nicht wie erwartet geantwortet. Die Liste zeigt den letzten Stand; nichts wird als erledigt markiert. Höchstens einmal am Tag; nach dem Beheben im Cockpit meldet ein neuer Fehler dort wieder. |
+| Abgleich mit Jira gestört | Störung | Eine Einstellung fehlt (die Meldung nennt sie), das Token passt nicht, oder Jira oder das Cockpit hat nicht wie erwartet geantwortet. Die Liste zeigt den letzten Stand; nichts wird als erledigt markiert. Token, Einstellungen, Cockpit und Jira melden je höchstens einmal am Tag. Nur bei Token und Einstellungen gilt: Hatte dazwischen ein Lauf beides in Ordnung, meldet ein neuer Fehler auch am selben Tag wieder. Solange noch etwas fehlt, kommt keine zweite Meldung. |
 
 ## Ticket erzeugen
 

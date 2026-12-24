@@ -169,11 +169,11 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
   /** Die Wartezeit nach dem letzten Versuch ist um. */
   const warten = (): Promise<unknown> => pool.query("UPDATE tickets.auftrag SET wartet_seit = now() - interval '11 minutes'");
 
-  async function auftrag(vorgang = 'idee-42', titel = 'Suche verbessern'): Promise<string> {
+  async function auftrag(vorgang = 'idee-42', titel = 'Suche verbessern', domain = 'atlassian.net'): Promise<string> {
     const ergebnis = await pool.query<{ id: string }>(
       `INSERT INTO cockpit.auftrag (von_modul, vorgang_id, kennung, an_modul, faehigkeit, inhalt, domains, beauftragt_von)
-       VALUES ('wissen', $1, 'ticket', 'tickets', 'ticket', $2::jsonb, '{atlassian.net}', 'konto-ablauf') RETURNING id::text AS id`,
-      [vorgang, JSON.stringify({ titel, beschreibung: null })],
+       VALUES ('wissen', $1, 'ticket', 'tickets', 'ticket', $2::jsonb, ARRAY[$3::text], 'konto-ablauf') RETURNING id::text AS id`,
+      [vorgang, JSON.stringify({ titel, beschreibung: null }), domain],
     );
     return ergebnis.rows[0]?.id ?? '';
   }
@@ -395,6 +395,53 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
         'Störung: Lesen aus Jira (HTTP 401)',
         'Unter „Einrichten“ fehlt: Projekt für neue Tickets',
       ]);
+    });
+
+    const titel = async (): Promise<unknown[]> => (await ereignisse()).map((e) => e.daten.titel);
+    const UNGEBUNDEN = 'Störung: Cockpit-Token nicht an das Modul gebunden (HTTP 403 nur_gebunden)';
+    const ungebunden = async (): Promise<string> => (await apiTokenAnlegen(pool, { name: `alt-${String(Date.now())}`, scopes: ['vorgang_lesen', 'modul_schreiben'] })).token;
+
+    it('je Art eine Meldung am Tag: ein Problem am Token verdeckt fehlende Werte nicht', async () => {
+      await einrichten(LEER);
+      token = await ungebunden();
+      await gescheitert();
+      await gescheitert();
+      token = gebunden;
+      await gescheitert();
+      await gescheitert();
+      const fehlt = 'Unter „Einrichten“ fehlt: Projekte zum Anzeigen, Projekt für neue Tickets, Art neuer Tickets';
+      expect(await titel()).toEqual([UNGEBUNDEN, fehlt]);
+      // Die Einstellungen waren lesbar: das Token war in Ordnung, ein neues Problem damit kommt wieder an.
+      token = await ungebunden();
+      await gescheitert();
+      expect(await titel()).toEqual([UNGEBUNDEN, fehlt, UNGEBUNDEN]);
+      await nichtsGetan();
+    });
+
+    it('solange noch etwas fehlt, keine zweite Meldung am selben Tag; nach einem Lauf mit allen Werten wieder', async () => {
+      await einrichten({ 'ziel-projekt': null, vorgangstyp: null });
+      await gescheitert();
+      await einrichten({ 'ziel-projekt': 'DEMO' });
+      await gescheitert();
+      expect(await titel()).toEqual(['Unter „Einrichten“ fehlt: Projekt für neue Tickets, Art neuer Tickets']);
+      await einrichten(VOLL);
+      await laufen();
+      await einrichten({ vorgangstyp: null });
+      await gescheitert();
+      expect(await titel()).toEqual(['Unter „Einrichten“ fehlt: Projekt für neue Tickets, Art neuer Tickets', 'Unter „Einrichten“ fehlt: Art neuer Tickets']);
+    });
+
+    it('eine Störung des Cockpits zählt für sich: sie verbraucht nicht die Meldung des Abgleichs und kommt am selben Tag nicht wieder', async () => {
+      const weg: Antwort = { statusCode: 503, headers: {}, body: {} };
+      cockpit = (a) => (a.knoten === 'Modul-Einstellungen' ? weg : undefined);
+      await gescheitert();
+      cockpit = () => undefined;
+      jira.stoerung = () => ({ statusCode: 401, headers: {}, body: {} });
+      await expect(laufen()).rejects.toThrow('HTTP 401');
+      cockpit = (a) => (a.knoten === 'Modul-Einstellungen' ? weg : undefined);
+      await gescheitert();
+      expect(await titel()).toEqual(['Störung: Einstellungen vom Cockpit nicht abrufbar (HTTP 503)', 'Störung: Lesen aus Jira (HTTP 401)']);
+      expect((await pool.query("SELECT 1 FROM tickets.sperre WHERE name <> 'tickets-sync' AND (bis > now() OR inhaber <> '')")).rowCount).toBe(0);
     });
 
     it('während ein Lauf die Sperre hält, lässt ein gescheiterter zweiter sie unberührt', async () => {
@@ -709,6 +756,29 @@ describe.skipIf(!testDatenbankUrl)('Ablauf der Vorlage (echte Datenbank, Agenten
       await expect(laufen()).rejects.toThrow('Datenbank bei einem Auftrag');
       expect((await stand(gut)).schluessel).toBe('DEMO-101');
       expect((await stand(kaputt)).schluessel).toBeNull();
+      expect(jira.angelegt).toHaveLength(1);
+    });
+
+    /** Die Domains eines Auftrags kommen vom beauftragenden Modul und gelten, wie sie beim Klick waren. */
+    it.each([
+      ['der Schlüssel gemerkt', undefined],
+      ['das Merken gescheitert, dann am Label gefunden', 'Schlüssel merken'],
+    ])('Domain passt nicht (422), %s: ein Ticket, eine Meldung; mit passender jiraSeite wird er erledigt', async (_, kaputt) => {
+      const id = await auftrag('idee-1', 'Fremd', 'jira.beispiel.example');
+      wirftGanz = kaputt;
+      await expect(laufen()).rejects.toThrow(kaputt === undefined ? 'Rückmeldung an das Cockpit (HTTP 422)' : 'Datenbank bei einem Auftrag');
+      wirftGanz = undefined;
+      await expect(laufen()).rejects.toThrow('Rückmeldung an das Cockpit (HTTP 422)');
+      expect(jira.angelegt).toHaveLength(1);
+      expect(await ereignisse()).toHaveLength(1);
+      expect(await stand(id)).toEqual({ angenommen: true, schluessel: null, url: null });
+
+      einstellungen.jiraSeite = 'https://jira.beispiel.example';
+      await laufen();
+      expect(await stand(id)).toEqual({ angenommen: true, schluessel: 'DEMO-101', url: 'https://jira.beispiel.example/browse/DEMO-101' });
+      einstellungen.jiraSeite = SEITE;
+      await laufen();
+      expect((await pool.query('SELECT url FROM tickets.ticket')).rows).toEqual([{ url: `${SEITE}/browse/DEMO-101` }]);
       expect(jira.angelegt).toHaveLength(1);
     });
 

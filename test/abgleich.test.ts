@@ -301,6 +301,8 @@ describe('einstellungenAusCockpit', () => {
       grund: 'Einstellungen fehlen: „Domain des Ticketsystems“, „Projekte zum Anzeigen“, „Projekt für neue Tickets“, „Art neuer Tickets“. Bitte im Cockpit unter Verwaltung → Module → Tickets → „Einrichten“ eintragen.',
       titel: `Unter „Einrichten“ fehlt: ${namen}`,
       zeile: 'tickets-sync-einstellungen',
+      // Die Antwort war lesbar, das Token also in Ordnung.
+      behoben: 'tickets-sync-token',
     });
     expect([...`Unter „Einrichten“ fehlt: ${namen}`].length).toBeLessThanOrEqual(120);
   });
@@ -311,19 +313,20 @@ describe('einstellungenAusCockpit', () => {
   });
 
   it.each<[number | undefined, unknown, string, string]>([
-    [undefined, undefined, 'nicht abrufbar (keine Antwort)', 'tickets-sync'],
-    [500, 'geheim', 'nicht abrufbar (HTTP 500)', 'tickets-sync'],
-    [429, { fehler: 'zu_viele_anfragen' }, 'nicht abrufbar (HTTP 429)', 'tickets-sync'],
-    [200, '<html>geheim</html>', 'nicht abrufbar (unbrauchbare Antwort)', 'tickets-sync'],
-    [401, { fehler: 'nicht_angemeldet' }, '(HTTP 401)', 'tickets-sync-einstellungen'],
-    [403, { fehler: 'nur_gebunden' }, 'nicht an das Modul gebunden', 'tickets-sync-einstellungen'],
-    [403, { fehler: 'falsches_modul' }, 'anderen Modul', 'tickets-sync-einstellungen'],
-    [403, { fehler: 'geheim' }, 'Recht', 'tickets-sync-einstellungen'],
+    [undefined, undefined, 'nicht abrufbar (keine Antwort)', 'tickets-sync-cockpit'],
+    [500, 'geheim', 'nicht abrufbar (HTTP 500)', 'tickets-sync-cockpit'],
+    [429, { fehler: 'zu_viele_anfragen' }, 'nicht abrufbar (HTTP 429)', 'tickets-sync-cockpit'],
+    [200, '<html>geheim</html>', 'nicht abrufbar (unbrauchbare Antwort)', 'tickets-sync-cockpit'],
+    [401, { fehler: 'nicht_angemeldet' }, '(HTTP 401)', 'tickets-sync-token'],
+    [403, { fehler: 'nur_gebunden' }, 'nicht an das Modul gebunden', 'tickets-sync-token'],
+    [403, { fehler: 'falsches_modul' }, 'anderen Modul', 'tickets-sync-token'],
+    [403, { fehler: 'geheim' }, 'Recht', 'tickets-sync-token'],
     [404, { fehler: 'nicht_gefunden' }, 'älter als 2.10', 'tickets-sync-einstellungen'],
   ])('HTTP %s %j: %s', (statusCode, body, text, zeile) => {
     const ergebnis = einstellungenAusCockpit({ statusCode, body }, LOKAL) as { grund: string; titel: string; zeile: string };
     expect(ergebnis.grund).toContain(text);
     expect(ergebnis.zeile).toBe(zeile);
+    expect(ergebnis).not.toHaveProperty('behoben');
     expect(ergebnis.titel.startsWith('Störung: ')).toBe(true);
     expect([...ergebnis.titel].length).toBeLessThanOrEqual(120);
     expect(JSON.stringify(ergebnis)).not.toContain('geheim');

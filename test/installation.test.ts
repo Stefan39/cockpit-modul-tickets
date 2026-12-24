@@ -47,7 +47,7 @@ const VORLAGEN_SQL: readonly (readonly [string, readonly string[]])[] = [
   ['ticket-eintragen', [base64({ titel: 'Angelegt', typ: 'Task', jiraSeite: 'https://beispiel.invalid.atlassian.net' }), 'N-2']],
   ['ablehnung-pruefen', ['7']],
   ['ablehnung-vermerken', ['7']],
-  ['stoerung-pruefen', ['tickets-sync']],
+  ['stoerung-pruefen', ['tickets-sync', '-']],
   ['stoerung-vermerken', ['tickets-sync']],
   ['sperre-freigeben', [LAUF]],
 ];
@@ -176,6 +176,13 @@ describe.skipIf(!testDatenbankUrl)('Installation (echte Datenbank, Installer des
       expect(VORLAGEN_SQL.map(([name]) => `${name}.sql`).sort()).toEqual(readdirSync('vorlagen/sql').sort());
       const agent = await instanz.agentZugang();
       await vorlagenAusfuehren(agent);
+      // Die Zeilen nur für Meldungen: die Agentenrolle legt sie mit ihren Rechten an, und keine ist eine gehaltene Sperre.
+      for (const zeile of ['tickets-sync-token', 'tickets-sync-einstellungen', 'tickets-sync-cockpit']) {
+        expect((await agent.query(readFileSync('vorlagen/sql/stoerung-pruefen.sql', 'utf8'), [zeile, '-'])).rows).toEqual([{ neu: true }]);
+        expect((await agent.query(readFileSync('vorlagen/sql/stoerung-vermerken.sql', 'utf8'), [zeile])).rowCount).toBe(1);
+        expect((await agent.query(readFileSync('vorlagen/sql/stoerung-pruefen.sql', 'utf8'), [zeile, '-'])).rows).toEqual([{ neu: false }]);
+      }
+      expect((await pool.query("SELECT 1 FROM tickets.sperre WHERE name <> 'tickets-sync' AND (bis > now() OR inhaber <> '')")).rowCount).toBe(0);
 
       const tabellen = await pool.query<{ objekt: string; rechte: string }>(
         `SELECT n.nspname || '.' || c.relname AS objekt, string_agg(p.recht, ',' ORDER BY p.stelle) AS rechte

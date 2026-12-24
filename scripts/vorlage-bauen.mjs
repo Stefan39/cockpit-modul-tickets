@@ -226,7 +226,7 @@ export function vorlageBauen() {
 
     ['Sperre freigeben', [11, 4], postgres('sperre-freigeben.sql', '={{ $execution.id }}', { alwaysOutputData: true })],
     ['Störung', [12, 4], codeKnoten('stoerung.js')],
-    ['Störung prüfen', [13, 4], postgres('stoerung-pruefen.sql', "={{ $('Störung').first().json.zeile }}")],
+    ['Störung prüfen', [13, 4], postgres('stoerung-pruefen.sql', "={{ $('Störung').first().json.zeile }},{{ $('Störung').first().json.behoben }}")],
     ['Störung neu?', [14, 4], wenn('$json.neu === true')],
     ['Störung melden', [15, 4], http('cockpit', { url: cockpit("'/intern/ereignis'"), ...json("JSON.stringify($('Störung').first().json.rumpf)"), options: ANTWORT })],
     ['Störung angenommen?', [16, 4], wenn('$json.statusCode === 201')],

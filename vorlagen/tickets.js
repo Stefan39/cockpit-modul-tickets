@@ -6,7 +6,7 @@
 
 /** Was im Knoten „Einstellungen“ der Vorlage steht. @typedef {{ cloudId: string, jiraSeite: string, cockpitUrl: string, instanz: string }} VorlagenEinstellungen */
 /** Dazu die Einstellungen des Moduls aus dem Cockpit. @typedef {VorlagenEinstellungen & { leseProjekte: string, zielProjekt: string, vorgangstyp: string }} Einstellungen */
-/** Warum ein Lauf vor der ersten Anfrage an Jira endet; `zeile` ist die Zeile in `tickets.sperre`, die „heute gemeldet“ festhält. @typedef {{ grund: string, titel: string, zeile: string }} Abbruch */
+/** Warum ein Lauf vor der ersten Anfrage an Jira endet; `zeile` ist die Zeile in `tickets.sperre`, die „heute gemeldet“ festhält, `behoben` eine, deren Meldung sich damit erledigt hat. @typedef {{ grund: string, titel: string, zeile: string, behoben?: string }} Abbruch */
 /** @typedef {{ id: string, quelle: 'jira', schluessel: string, titel: string, projekt: string | null, typ: string | null, status: string, status_kategorie: 'offen' | 'in_arbeit' | 'erledigt', prioritaet: string | null, zustaendig_name: string | null, zustaendig_email: string | null, faellig_am: string | null, url: string, erstellt_am: string | null, aktualisiert_am: string | null }} Ticket */
 /** @typedef {{ id: string, quelle: string, status_kategorie: string, geloescht_am: string | null, erstellt_am: string }} BestandZeile */
 /** @typedef {{ id: string, von_modul: string, vorgang_id: string, faehigkeit: string, inhalt: { titel: string, beschreibung: string | null }, angenommen: boolean }} Auftrag */
@@ -31,9 +31,15 @@ export const FELD_NAMEN = {
 /** Ohne diese kann der Agent nicht arbeiten. */
 const GEBRAUCHT = /** @type {const} */ (['lese-projekte', 'ziel-projekt', 'vorgangstyp']);
 const EINRICHTEN = 'Verwaltung → Module → Tickets → „Einrichten“';
-/** Die Zeilen in `tickets.sperre`: die des Abgleichs, und eine eigene für das, was jemand im Cockpit beheben muss. */
+/**
+ * Die Zeilen in `tickets.sperre`, je Art der Störung eine Meldung am Tag. Nur `tickets-sync` ist auch die Sperre. Token und
+ * Einstellungen setzt `sperre-nehmen.sql` zurück, sobald ein Lauf bis zur Sperre kommt.
+ */
 export const ZEILE_ABGLEICH = 'tickets-sync';
+export const ZEILE_TOKEN = 'tickets-sync-token';
 export const ZEILE_EINSTELLUNGEN = 'tickets-sync-einstellungen';
+/** Vorübergehendes beim Cockpit; wird nicht zurückgesetzt, damit ein wackelndes Cockpit nicht ständig meldet. */
+export const ZEILE_COCKPIT = 'tickets-sync-cockpit';
 
 /** @param {unknown} wert @returns {Record<string, unknown>} */
 function objekt(wert) {
@@ -67,8 +73,8 @@ function jqlText(text) {
   return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-/** @param {string} kurz für den Titel der Meldung @param {string} abhilfe @param {string} [zeile] @returns {Abbruch} */
-function abbruch(kurz, abhilfe, zeile = ZEILE_EINSTELLUNGEN) {
+/** @param {string} kurz für den Titel der Meldung @param {string} abhilfe @param {string} zeile @returns {Abbruch} */
+function abbruch(kurz, abhilfe, zeile) {
   return { grund: `${kurz}. ${abhilfe}`, titel: `Störung: ${kurz}`.slice(0, 120), zeile };
 }
 
@@ -77,13 +83,14 @@ function abrufFehler(antwort) {
   const status = typeof antwort.statusCode === 'number' ? antwort.statusCode : undefined;
   const code = objekt(antwort.body).fehler;
   const neuesToken = `Unter ${EINRICHTEN} ein Token erzeugen und in n8n im Zugang „Cockpit tickets-sync“ eintragen.`;
-  if (status === 401) return abbruch('Cockpit-Token ungültig oder widerrufen (HTTP 401)', neuesToken);
-  if (status === 403 && code === 'nur_gebunden') return abbruch('Cockpit-Token nicht an das Modul gebunden (HTTP 403 nur_gebunden)', neuesToken);
-  if (status === 403 && code === 'falsches_modul') return abbruch('Cockpit-Token gehört zu einem anderen Modul (HTTP 403)', neuesToken);
-  if (status === 403) return abbruch('Cockpit-Token ohne das nötige Recht (HTTP 403)', neuesToken);
-  if (status === 404) return abbruch('Modul „Tickets“ nicht aktiv oder Cockpit älter als 2.10 (HTTP 404)', 'Unter Verwaltung → Module und bei der Betreuung prüfen.');
+  const amToken = (/** @type {string} */ kurz) => abbruch(kurz, neuesToken, ZEILE_TOKEN);
+  if (status === 401) return amToken('Cockpit-Token ungültig oder widerrufen (HTTP 401)');
+  if (status === 403 && code === 'nur_gebunden') return amToken('Cockpit-Token nicht an das Modul gebunden (HTTP 403 nur_gebunden)');
+  if (status === 403 && code === 'falsches_modul') return amToken('Cockpit-Token gehört zu einem anderen Modul (HTTP 403)');
+  if (status === 403) return amToken('Cockpit-Token ohne das nötige Recht (HTTP 403)');
+  if (status === 404) return abbruch('Modul „Tickets“ nicht aktiv oder Cockpit älter als 2.10 (HTTP 404)', 'Unter Verwaltung → Module und bei der Betreuung prüfen.', ZEILE_EINSTELLUNGEN);
   const was = status === undefined ? 'keine Antwort' : status === 200 ? 'unbrauchbare Antwort' : `HTTP ${status}`;
-  return abbruch(`Einstellungen vom Cockpit nicht abrufbar (${was})`, 'Adresse im Knoten „Einstellungen“ und das Cockpit prüfen.', ZEILE_ABGLEICH);
+  return abbruch(`Einstellungen vom Cockpit nicht abrufbar (${was})`, 'Adresse im Knoten „Einstellungen“ und das Cockpit prüfen.', ZEILE_COCKPIT);
 }
 
 /** @param {string[]} kennungen @returns {Abbruch} */
@@ -93,6 +100,7 @@ function fehlendeFelder(kennungen) {
     grund: `Einstellungen fehlen: ${namen.map((n) => `„${n}“`).join(', ')}. Bitte im Cockpit unter ${EINRICHTEN} eintragen.`,
     titel: `Unter „Einrichten“ fehlt: ${namen.join(', ')}`.slice(0, 120),
     zeile: ZEILE_EINSTELLUNGEN,
+    behoben: ZEILE_TOKEN,
   };
 }
 
