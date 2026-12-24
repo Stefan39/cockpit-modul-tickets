@@ -9,23 +9,29 @@ Fähigkeit „Ticket erzeugen“ für andere Module.
 | Ereignis | Wann |
 | --- | --- |
 | `tickets.auftrag-gescheitert` | Jira hat das Ticket zu einem Auftrag abgelehnt (je Auftrag höchstens einmal am Tag) |
-| `tickets.abgleich-gestoert` | der Abgleich mit Jira war gestört (höchstens einmal am Tag) |
+| `tickets.abgleich-gestoert` | der Abgleich mit Jira war gestört oder eine Einstellung fehlt (höchstens einmal am Tag) |
+
+## Einstellungen
+
+Unter Verwaltung → Module → Einrichten: **Domain des Ticketsystems** (ab Werk `atlassian.net`), **Projekte zum Anzeigen**,
+**Projekt für neue Tickets** und **Art neuer Tickets** ([Beispiele](docs/handbuch/admin/tickets.md#einstellungen)). Dort
+entsteht auch das Token des Agenten, und dort lässt sich die Vorlage herunterladen.
 
 ## Voraussetzungen
 
-- Cockpit **2.8.0** oder neuer mit eingerichtetem Installer
-- Jira Cloud (Links führen nur auf `atlassian.net`)
+- Cockpit **2.10.0** oder neuer mit eingerichtetem Installer
+- Jira Cloud
 - n8n für den Agenten `tickets-sync` (Vorlage in `vorlagen/`)
 
 Installieren: im Cockpit unter Verwaltung → Module mit der Adresse `https://github.com/Stefan39/cockpit-modul-tickets` und
-der Version `0.2.0`. Danach den Agenten einrichten, oder von 0.1.0 umsteigen: siehe
+der Version `0.3.0`. Danach den Agenten einrichten, von 0.2.0 aktualisieren oder von 0.1.0 umsteigen: siehe
 [`docs/handbuch/betreuer/tickets.md`](docs/handbuch/betreuer/tickets.md).
 
 ## Inhalt
 
 | Pfad | Was |
 | --- | --- |
-| `cockpit-modul.yaml` | Modul-Manifest: Menü, Widgets, Agent, Ereignis, Fähigkeit, die Seite (`ansicht`) |
+| `cockpit-modul.yaml` | Modul-Manifest: Menü, Widgets, Einstellungen, Agent, Ereignis, Fähigkeit, die Seite (`ansicht`) |
 | `sql/tickets/` | Fachmigrationen des Schemas `tickets` |
 | `sql/views/` | Modul-View und Widget-Views |
 | `sql/rechte.sql` | Rechte der Rolle `tickets_agent` |
@@ -33,8 +39,8 @@ der Version `0.2.0`. Danach den Agenten einrichten, oder von 0.1.0 umsteigen: si
 | `demo/tickets.sql` | erfundene Tickets für eine Demo-Instanz |
 | `docs/handbuch/benutzer/tickets.md` | Liste, Filter, Widgets |
 | `docs/handbuch/admin/tickets.md` | Sichtbarkeit, Meldungen, Widgets |
-| `docs/handbuch/betreuer/tickets.md` | Installieren, Umstieg von 0.1.0, Abgleich |
-| `test/` | Manifest, Views, Installation und Umstieg, Rechte und der ganze Abgleich |
+| `docs/handbuch/betreuer/tickets.md` | Installieren, Aktualisieren von 0.2.0, Umstieg von 0.1.0, Abgleich |
+| `test/` | Manifest, Views, Installation, Update und Umstieg, Rechte und der ganze Abgleich |
 
 ## Entwicklung
 
